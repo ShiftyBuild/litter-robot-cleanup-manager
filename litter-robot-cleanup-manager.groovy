@@ -32,6 +32,15 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.11.0 A cat visit during the post-cycle cooldown is no longer lost. Motion
+ *         in the cooldown is still not acted on straight away, but the app
+ *         remembers it; once the cooldown ends, a visit that lasted at least
+ *         "Cooldown visit length" (default 180s) starts a normal sequence.
+ *         Shorter motion is still dropped: the drum (~60s) or a person at the
+ *         robot after a manual cycle (15:38 the same day, 110s). A visit
+ *         followed by a drum rotation is dropped too (the robot cleaned it).
+ *         2026-12-14: a cat used the box at 07:40, 4 min after a cycle; the
+ *         4m17s visit was ignored and the box stayed dirty until 15:35.
  *  2.10.0 Cat sensor response check. Every cat-sensor pulse is timed from the
  *         switch's own reports (how long it was really on), and when the drum
  *         starts the app checks it started one robot wait after the LAST
@@ -201,7 +210,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.10.0"
+@Field static final String APP_VERSION = "2.11.0"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -617,8 +626,17 @@ def timingPage() {
             input "cooldownSec", "number",
                 title: "Post-cycle cooldown (seconds)",
                 defaultValue: 90, required: true, range: "0..900"
-            paragraph "<small>Ignore motion this long after a cycle, so the drum's own movement " +
-                      "cannot trigger a new sequence. Set to 0 to disable.</small>"
+            paragraph "<small>Don't start a sequence on motion this long after a cycle, so the drum's " +
+                      "own movement cannot trigger a new one. Set to 0 to disable.</small>"
+            input "cooldownVisitSec", "number",
+                title: "Cooldown visit length (seconds)",
+                defaultValue: 180, required: true, range: "0..600"
+            paragraph "<small>Motion during the cooldown is remembered. If it lasted at least this " +
+                      "long (a real visit, not a blip), a sequence starts as soon as the cooldown " +
+                      "ends -- so a cat that uses the box right after a cycle isn't missed. The drum " +
+                      "trips the sensor for ~60s and a person at the robot after a manual cycle " +
+                      "for ~110s; a cat using the box ~100-260s. 0 turns this " +
+                      "off (motion in the cooldown is then simply ignored).</small>"
         }
 
         section("Calculated timers") {
@@ -645,6 +663,7 @@ private void resetTimingDefaults() {
         maxAttempts:      [value: "3",   type: "number"],
         retryPulseSec:    [value: "5",   type: "number"],
         cooldownSec:      [value: "90",  type: "number"],
+        cooldownVisitSec: [value: "180", type: "number"],
     ].each { key, cfg -> app.updateSetting(key, cfg) }
     logWarn "All timing settings reset to recommended defaults"
     addHistory("Timing settings reset to recommended defaults")
@@ -890,6 +909,10 @@ private statusText() {
     } else if (state.cooldownUntil && state.cooldownUntil > now()) {
         lines << "<b>Cooldown:</b> motion ignored for another ${fmtRemaining(state.cooldownUntil)} " +
                  "(until ${fmt(state.cooldownUntil)})"
+        if (state.cooldownVisitAt) {
+            lines << "<b>Cat visit during cooldown:</b> ${fmt(state.cooldownVisitAt as Long)} " +
+                     "(${fmtSecs(state.cooldownVisitDurSec as int)}) -- will clean when the cooldown ends"
+        }
     }
 
     if (state.lastSuccess) {
@@ -947,6 +970,10 @@ private String processFlowText() {
                    "for ${fmtSecs(cool)} after every cycle (cooldown, also after a rotation seen while CLEAN)"]
     if (allowedModes) ignored << "outside modes ${allowedModes.join(', ')}"
     trig << "Motion is ignored ${ignored.join('; ')}."
+    if (cooldownVisitSetting() > 0 && cool > 0) {
+        trig << "Motion during the cooldown that lasts <b>${cooldownVisitSetting()}s</b> or more is " +
+                "remembered, and starts a sequence once the cooldown ends (unless the drum turns first)."
+    }
     steps << [key: "IDLE", title: "CLEAN", lines: trig]
 
     // WAIT (normal mode, or robot mode's fallback when the pulse is blocked)
@@ -1371,6 +1398,7 @@ private void performManualReset(String source) {
     // Same post-cycle cooldown a normal completed cycle gets -- the drum just
     // finished rotating, and the motion sensor tends to fire in the minutes after.
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    clearCooldownMotion(null)
     resetToIdle()
 }
 
@@ -1392,6 +1420,7 @@ private void faultRecoveryComplete() {
     // cycle, so its own movement (or the person who ran it walking away)
     // can't start a new sequence straight away.
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    clearCooldownMotion(null)
     resetToIdle()
 }
 
@@ -1437,6 +1466,7 @@ def motionHandler(evt) {
                 if (inCooldown()) {
                     logDebug "Motion ignored -- post-cycle cooldown for another " +
                              "${((state.cooldownUntil - now()) / 1000) as int}s"
+                    noteCooldownMotionActive()
                     return
                 }
                 startSequence()
@@ -1503,6 +1533,10 @@ def motionHandler(evt) {
     }
 
     // evt.value == "inactive"
+    if (state.phase == "IDLE" && state.cooldownMotionStart) {
+        noteCooldownMotionInactive()
+        return
+    }
     if (state.phase == "WAIT") {
         scheduleTimer(((waitMinutes ?: 15) as int) * 60, "waitElapsed")
         logDebug "Motion clear -- pulsing in ${waitMinutes ?: 15} min unless motion returns"
@@ -1552,6 +1586,9 @@ def contactHandler(evt) {
                 addHistory("Drum rotated while CLEAN; cooldown held")
             }
             state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+            // The robot is cleaning on its own, so a visit remembered from the
+            // cooldown has been dealt with.
+            clearCooldownMotion("the drum rotated")
         }
         return
     }
@@ -1622,6 +1659,106 @@ private void countdownMotionConfirmed() {
             "(${state.reassertCount} of ${maxReassertsSetting()})"
     addHistory("Motion during countdown; pulsed cat sensor ${reassertPulseLen()}s")
     enterReassert()
+}
+
+// ---- Motion during the post-cycle cooldown ------------------------------------
+//
+// The cooldown keeps the drum's own movement from starting a new sequence, but
+// a cat can use the box a few minutes after a cycle (2026-12-14 07:39:44, 4m17s,
+// 3.5 min after the drum got home). That motion is remembered here and, once
+// the cooldown is over, a visit of at least cooldownVisitSec starts a sequence.
+
+// 0 is a valid value (off), so no "?: default" fallback.
+private int cooldownVisitSetting() {
+    return settings.cooldownVisitSec != null ? (settings.cooldownVisitSec as int) : 180
+}
+
+private void noteCooldownMotionActive() {
+    if (cooldownVisitSetting() <= 0) return
+    if (!state.cooldownMotionStart) state.cooldownMotionStart = now()
+    // Check once the cooldown is over (or once the visit is long enough to
+    // count, if that is later) -- cooldownMotionCheck() re-arms itself if the
+    // cooldown gets extended in the meantime.
+    scheduleCooldownMotionCheck()
+}
+
+private void noteCooldownMotionInactive() {
+    Long started = state.cooldownMotionStart as Long
+    state.cooldownMotionStart = null
+    int dur = ((now() - started) / 1000) as int
+    if (dur >= cooldownVisitSetting()) {
+        state.cooldownVisitAt = started
+        state.cooldownVisitDurSec = dur
+        logInfo "Motion during the cooldown lasted ${fmtSecs(dur)} -- counts as a visit, " +
+                "starting a sequence when the cooldown ends"
+        addHistory("Cat visit during cooldown (${fmtSecs(dur)}); will clean after it")
+    } else {
+        logInfo "Motion during the cooldown lasted ${fmtSecs(dur)} -- under " +
+                "${cooldownVisitSetting()}s, ignored"
+    }
+    if (inCooldown()) {
+        scheduleCooldownMotionCheck()
+    } else {
+        cooldownMotionCheck()
+    }
+}
+
+private void scheduleCooldownMotionCheck() {
+    long at = (state.cooldownUntil ?: now()) as long
+    if (state.cooldownMotionStart) {
+        at = Math.max(at, (state.cooldownMotionStart as long) + cooldownVisitSetting() * 1000L)
+    }
+    int secs = Math.max(1, (((at - now()) / 1000) as int) + 1)
+    scheduleTimer(secs, "cooldownMotionCheck")
+}
+
+private void clearCooldownMotion(String why) {
+    if (why && state.cooldownVisitAt) {
+        logInfo "Forgetting the cat visit seen during the cooldown -- ${why}"
+    }
+    state.cooldownMotionStart = null
+    state.cooldownVisitAt = null
+    state.cooldownVisitDurSec = null
+    clearTimer("cooldownMotionCheck")
+}
+
+def cooldownMotionCheck() {
+    clearTimer("cooldownMotionCheck")
+    if (state.phase != "IDLE") {
+        clearCooldownMotion(null)
+        return
+    }
+    if (inCooldown()) {
+        // Extended (e.g. the drum turned while CLEAN) -- look again later.
+        if (state.cooldownMotionStart || state.cooldownVisitAt) scheduleCooldownMotionCheck()
+        return
+    }
+
+    boolean visit = state.cooldownVisitAt != null
+    Long started = state.cooldownMotionStart as Long
+    if (!visit && started) {
+        int sofar = ((now() - started) / 1000) as int
+        if (sofar >= cooldownVisitSetting()) {
+            visit = true
+            logInfo "Motion that began during the cooldown has lasted ${fmtSecs(sofar)} -- counts as a visit"
+            addHistory("Cat visit during cooldown (${fmtSecs(sofar)} so far)")
+        } else {
+            // Still active but not long enough yet: check again when it would be.
+            scheduleCooldownMotionCheck()
+            return
+        }
+    }
+    if (!visit) return
+
+    if (faultActive() || !isEnabled() || !modeAllowed()) {
+        logInfo "Cat visit during the cooldown not acted on -- " +
+                (faultActive() ? "fault active" : !isEnabled() ? "${enableSwitch.displayName} is off" :
+                 "mode ${location.mode} is not permitted")
+        clearCooldownMotion(null)
+        return
+    }
+    logInfo "Cooldown over -- starting a sequence for the cat visit seen during it"
+    startSequence()
 }
 
 private int maxReassertsSetting() {
@@ -1905,6 +2042,7 @@ private startSequence() {
     state.openedContacts = []
     state.deferStarted = null
     state.deferredReason = null
+    clearCooldownMotion(null)
 
     armedDev()?.off()
     sequenceDev()?.on()
@@ -2126,6 +2264,7 @@ private fault(String reason) {
     state.attempts = 0
     state.deferredReason = null
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    clearCooldownMotion(null)
     updateLabel()
 }
 
@@ -2338,7 +2477,8 @@ private void stopFaultBlink() {
 private unscheduleAll() {
     ["waitElapsed", "holdCapReached", "pulseDone", "rotateTimeout", "retryPulseDone",
      "reassertPulseDone", "confirmRotationDetected", "confirmUnexpectedRotation", "confirmHome", "confirmFaultRecoveryHome",
-     "cycleTimeout", "watchdog", "statusLightOff", "countdownMotionCheck"].each { clearTimer(it) }
+     "cycleTimeout", "watchdog", "statusLightOff", "countdownMotionCheck",
+     "cooldownMotionCheck"].each { clearTimer(it) }
     stopFaultBlink()
 }
 

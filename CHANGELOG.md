@@ -4,6 +4,27 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.11.0
+A cat visit during the post-cycle cooldown is no longer lost.
+
+- **Why:** 2026-12-14 the 07:33 cycle was confirmed at 07:36:18 (cooldown 600s
+  to 07:46:18). A cat used the box at 07:39:44 (motion 4m17s, confirmed by the
+  user); the app ignored it for the cooldown and nothing else triggered, so
+  the box stayed dirty until a manual cycle at 15:35. No fault, notification or
+  red light -- the app never knew.
+- **How:** motion during the cooldown is still not acted on immediately, but
+  it is remembered (`cooldownMotionStart`). Once the cooldown is over,
+  `cooldownMotionCheck()` starts a normal sequence if that motion lasted at
+  least the new **Cooldown visit length** (`cooldownVisitSec`, default 180s,
+  0 = off). Motion still going at the end of the cooldown counts once it
+  reaches that length.
+- **Dropped:** shorter motion -- the drum trips the sensor for ~59-60s mid-
+  rotation, and the user at the robot after a manual cycle (15:38:52 the same
+  day) gave 110s. Also dropped if the drum rotates while CLEAN (the robot
+  cleaned it), a sequence starts, a fault, a manual reset, or the app is
+  disabled / in a disallowed mode at that moment.
+- **Shown** on the Status page while pending, and in How it runs.
+
 ## 2.10.0
 Cat sensor response check -- confirms the robot actually registered the
 app's pulses, not just that the cat-sensor switch reported on/off.
