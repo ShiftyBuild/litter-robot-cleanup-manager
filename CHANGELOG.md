@@ -4,6 +4,17 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.11.1
+The 2.11.0 cooldown visit carry-over is skipped after a cycle the app didn't
+start (`state.cooldownManual`): a rotation seen while CLEAN, a rotation taken
+over during WAIT/PULSE/REASSERT (`confirmUnexpectedRotation`), fault
+auto-recovery, and the manual reset. Someone is at the robot then (user,
+2026-12-14: "there are times I need to manually cycle it"), and staying 3+
+min -- emptying the drawer, topping up litter -- would otherwise count as a
+cat visit and run an extra cycle. Cost: a cat using the box within the
+cooldown after a manual cycle is missed, as before 2.11.0. Recommended with
+this release: cooldownSec 300 (was 600 on the hub).
+
 ## 2.11.0
 A cat visit during the post-cycle cooldown is no longer lost.
 

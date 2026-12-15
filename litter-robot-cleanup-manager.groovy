@@ -32,6 +32,11 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.11.1 The cooldown visit carry-over (2.11.0) is skipped after a cycle the
+ *         app didn't start -- Clean pressed on the robot, a rotation taken
+ *         over mid-sequence, a manual fix clearing a fault, or the reset
+ *         button. Someone is at the robot then, and staying 3+ min (emptying
+ *         the drawer) would otherwise run an extra cycle.
  *  2.11.0 A cat visit during the post-cycle cooldown is no longer lost. Motion
  *         in the cooldown is still not acted on straight away, but the app
  *         remembers it; once the cooldown ends, a visit that lasted at least
@@ -210,7 +215,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.11.0"
+@Field static final String APP_VERSION = "2.11.1"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -635,7 +640,9 @@ def timingPage() {
                       "long (a real visit, not a blip), a sequence starts as soon as the cooldown " +
                       "ends -- so a cat that uses the box right after a cycle isn't missed. The drum " +
                       "trips the sensor for ~60s and a person at the robot after a manual cycle " +
-                      "for ~110s; a cat using the box ~100-260s. 0 turns this " +
+                      "for ~110s; a cat using the box ~100-260s. Not used after a cycle the app " +
+                      "didn't start (Clean pressed on the robot etc.) -- someone is at the robot " +
+                      "then. 0 turns this " +
                       "off (motion in the cooldown is then simply ignored).</small>"
         }
 
@@ -972,7 +979,8 @@ private String processFlowText() {
     trig << "Motion is ignored ${ignored.join('; ')}."
     if (cooldownVisitSetting() > 0 && cool > 0) {
         trig << "Motion during the cooldown that lasts <b>${cooldownVisitSetting()}s</b> or more is " +
-                "remembered, and starts a sequence once the cooldown ends (unless the drum turns first)."
+                "remembered, and starts a sequence once the cooldown ends (unless the drum turns first). " +
+                "Not after a cycle the app didn't start, e.g. Clean pressed on the robot."
     }
     steps << [key: "IDLE", title: "CLEAN", lines: trig]
 
@@ -1398,6 +1406,7 @@ private void performManualReset(String source) {
     // Same post-cycle cooldown a normal completed cycle gets -- the drum just
     // finished rotating, and the motion sensor tends to fire in the minutes after.
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    state.cooldownManual = true
     clearCooldownMotion(null)
     resetToIdle()
 }
@@ -1420,6 +1429,7 @@ private void faultRecoveryComplete() {
     // cycle, so its own movement (or the person who ran it walking away)
     // can't start a new sequence straight away.
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    state.cooldownManual = true
     clearCooldownMotion(null)
     resetToIdle()
 }
@@ -1586,6 +1596,7 @@ def contactHandler(evt) {
                 addHistory("Drum rotated while CLEAN; cooldown held")
             }
             state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+            state.cooldownManual = true
             // The robot is cleaning on its own, so a visit remembered from the
             // cooldown has been dealt with.
             clearCooldownMotion("the drum rotated")
@@ -1675,6 +1686,12 @@ private int cooldownVisitSetting() {
 
 private void noteCooldownMotionActive() {
     if (cooldownVisitSetting() <= 0) return
+    if (state.cooldownManual == true) {
+        // Clean pressed on the robot (or similar): the motion is almost
+        // certainly the person still there, e.g. emptying the drawer.
+        logDebug "Cooldown after a cycle the app didn't start -- motion not remembered"
+        return
+    }
     if (!state.cooldownMotionStart) state.cooldownMotionStart = now()
     // Check once the cooldown is over (or once the visit is long enough to
     // count, if that is later) -- cooldownMotionCheck() re-arms itself if the
@@ -1803,6 +1820,8 @@ def confirmUnexpectedRotation() {
     if (!(state.phase in ["WAIT", "PULSE", "REASSERT"])) return
     String was = phaseLabel(state.phase)
     logWarn "Drum rotated during ${was} -- robot cycled without the expected pulse; tracking it as the cycle"
+    // Most likely Clean pressed on the robot: its cooldown is treated as manual.
+    state.manualCycle = true
     addHistory("Drum rotated during ${was}; treating as the cycle")
     ["waitElapsed", "holdCapReached", "pulseDone", "reassertPulseDone",
      "rotateTimeout", "retryPulseDone"].each { clearTimer(it) }
@@ -2042,6 +2061,7 @@ private startSequence() {
     state.openedContacts = []
     state.deferStarted = null
     state.deferredReason = null
+    state.manualCycle = false
     clearCooldownMotion(null)
 
     armedDev()?.off()
@@ -2190,6 +2210,7 @@ private release() {
         logInfo "Cat sensor released -- cycle confirmation disabled, returning to idle"
         addHistory("Released; confirmation disabled")
         state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+        state.cooldownManual = false
         resetToIdleKeepingRemoteOff()
         return
     }
@@ -2215,6 +2236,8 @@ private succeed() {
     }
     state.attempts = 0
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    state.cooldownManual = (state.manualCycle == true)
+    state.manualCycle = null
     state.lastFault = null
     state.lastFaultReason = null
 
@@ -2264,6 +2287,7 @@ private fault(String reason) {
     state.attempts = 0
     state.deferredReason = null
     state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+    state.cooldownManual = false
     clearCooldownMotion(null)
     updateLabel()
 }
