@@ -32,6 +32,10 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.11.2 "Reset to CLEAN now" on the Status page clears everything, including
+ *         the post-cycle cooldown: the app is ready for motion straight away.
+ *         The physical reset button still starts a cooldown, since it is
+ *         pressed at the robot, usually right after cycling it by hand.
  *  2.11.1 The cooldown visit carry-over (2.11.0) is skipped after a cycle the
  *         app didn't start -- Clean pressed on the robot, a rotation taken
  *         over mid-sequence, a manual fix clearing a fault, or the reset
@@ -215,7 +219,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.11.1"
+@Field static final String APP_VERSION = "2.11.2"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -1371,7 +1375,7 @@ private faultDev()    { autoCreateOutputs ? getChildDevice(dniFor("fault"))    :
 void appButtonHandler(String btn) {
     switch (btn) {
         case "btnReset":
-            performManualReset("Status page button")
+            performManualReset("Status page button", false)
             break
         case "btnEnable":
             logInfo "Auto-clean turned back on from the app's own Status page"
@@ -1393,8 +1397,11 @@ void appButtonHandler(String btn) {
 }
 
 // Shared by the Status page button and the optional physical/virtual reset
-// button device -- both just need to clear any fault and force IDLE.
-private void performManualReset(String source) {
+// button device -- both clear any fault and force IDLE. The Status page button
+// clears everything, cooldown included (user, 2026-12-15); the physical button
+// is pressed at the robot, usually right after a manual cycle, so it starts
+// the post-cycle cooldown.
+private void performManualReset(String source, boolean startCooldown = true) {
     logWarn "Manual reset requested (${source})"
     addHistory("Manual reset from ${phaseLabel(state.phase)} (${source})")
     faultDev()?.off()
@@ -1403,10 +1410,15 @@ private void performManualReset(String source) {
     state.faultRecoveryContacts = []
     state.faultRecoveryRotationAt = null
     state.statusLightBoosted = true
-    // Same post-cycle cooldown a normal completed cycle gets -- the drum just
-    // finished rotating, and the motion sensor tends to fire in the minutes after.
-    state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
-    state.cooldownManual = true
+    if (startCooldown) {
+        // Same post-cycle cooldown a normal completed cycle gets -- the drum just
+        // finished rotating, and the motion sensor tends to fire in the minutes after.
+        state.cooldownUntil = now() + (((cooldownSec ?: 90) as int) * 1000)
+        state.cooldownManual = true
+    } else {
+        state.cooldownUntil = null
+        state.cooldownManual = false
+    }
     clearCooldownMotion(null)
     resetToIdle()
 }

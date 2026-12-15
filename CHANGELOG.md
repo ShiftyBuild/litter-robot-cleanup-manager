@@ -4,6 +4,14 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.11.2
+"Reset to CLEAN now" (Status page) now clears everything, including the
+post-cycle cooldown -- it used to start a fresh cooldownSec (600s on the hub),
+so motion right after a reset was ignored. User, 2026-12-15: "The button in the
+app should clear everything." The physical reset button (`resetButtonDevice`)
+keeps starting the cooldown: it is pressed at the robot, usually right after a
+manual cycle. `performManualReset(source, startCooldown = true)`.
+
 ## 2.11.1
 The 2.11.0 cooldown visit carry-over is skipped after a cycle the app didn't
 start (`state.cooldownManual`): a rotation seen while CLEAN, a rotation taken
