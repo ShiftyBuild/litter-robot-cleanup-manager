@@ -32,6 +32,9 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.12.0 Cooldown visit: motion bursts during the cooldown are added up and the
+ *         default threshold drops 180s -> 60s. The Zooz sensor reports a visit
+ *         as short bursts (2026-12-16 21:59 cat = 36s + 52s, missed).
  *  2.11.2 "Reset to CLEAN now" on the Status page clears everything, including
  *         the post-cycle cooldown: the app is ready for motion straight away.
  *         The physical reset button still starts a cooldown, since it is
@@ -219,7 +222,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.11.2"
+@Field static final String APP_VERSION = "2.12.0"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -639,12 +642,13 @@ def timingPage() {
                       "own movement cannot trigger a new one. Set to 0 to disable.</small>"
             input "cooldownVisitSec", "number",
                 title: "Cooldown visit length (seconds)",
-                defaultValue: 180, required: true, range: "0..600"
-            paragraph "<small>Motion during the cooldown is remembered. If it lasted at least this " +
-                      "long (a real visit, not a blip), a sequence starts as soon as the cooldown " +
-                      "ends -- so a cat that uses the box right after a cycle isn't missed. The drum " +
-                      "trips the sensor for ~60s and a person at the robot after a manual cycle " +
-                      "for ~110s; a cat using the box ~100-260s. Not used after a cycle the app " +
+                defaultValue: 60, required: true, range: "0..600"
+            paragraph "<small>Motion during the cooldown is remembered. If it adds up to at least " +
+                      "this long (all bursts in the cooldown together -- a real visit, not a blip), " +
+                      "a sequence starts as soon as the cooldown ends, so a cat that uses the box " +
+                      "right after a cycle isn't missed. On the Zooz sensor a single trigger " +
+                      "reads ~30-35s (30s clear delay); cat visits 80-145s, often as two bursts. " +
+                      "Not used after a cycle the app " +
                       "didn't start (Clean pressed on the robot etc.) -- someone is at the robot " +
                       "then. 0 turns this " +
                       "off (motion in the cooldown is then simply ignored).</small>"
@@ -674,7 +678,7 @@ private void resetTimingDefaults() {
         maxAttempts:      [value: "3",   type: "number"],
         retryPulseSec:    [value: "5",   type: "number"],
         cooldownSec:      [value: "90",  type: "number"],
-        cooldownVisitSec: [value: "180", type: "number"],
+        cooldownVisitSec: [value: "60", type: "number"],
     ].each { key, cfg -> app.updateSetting(key, cfg) }
     logWarn "All timing settings reset to recommended defaults"
     addHistory("Timing settings reset to recommended defaults")
@@ -982,7 +986,7 @@ private String processFlowText() {
     if (allowedModes) ignored << "outside modes ${allowedModes.join(', ')}"
     trig << "Motion is ignored ${ignored.join('; ')}."
     if (cooldownVisitSetting() > 0 && cool > 0) {
-        trig << "Motion during the cooldown that lasts <b>${cooldownVisitSetting()}s</b> or more is " +
+        trig << "Motion during the cooldown that adds up to <b>${cooldownVisitSetting()}s</b> or more is " +
                 "remembered, and starts a sequence once the cooldown ends (unless the drum turns first). " +
                 "Not after a cycle the app didn't start, e.g. Clean pressed on the robot."
     }
@@ -1690,10 +1694,12 @@ private void countdownMotionConfirmed() {
 // a cat can use the box a few minutes after a cycle (2026-12-14 07:39:44, 4m17s,
 // 3.5 min after the drum got home). That motion is remembered here and, once
 // the cooldown is over, a visit of at least cooldownVisitSec starts a sequence.
+// Bursts are added up (state.cooldownMotionTotalSec): the Zooz sensor reports
+// one visit as several short bursts (2026-12-16 21:59, 36s + 52s).
 
 // 0 is a valid value (off), so no "?: default" fallback.
 private int cooldownVisitSetting() {
-    return settings.cooldownVisitSec != null ? (settings.cooldownVisitSec as int) : 180
+    return settings.cooldownVisitSec != null ? (settings.cooldownVisitSec as int) : 60
 }
 
 private void noteCooldownMotionActive() {
@@ -1715,15 +1721,21 @@ private void noteCooldownMotionInactive() {
     Long started = state.cooldownMotionStart as Long
     state.cooldownMotionStart = null
     int dur = ((now() - started) / 1000) as int
-    if (dur >= cooldownVisitSetting()) {
-        state.cooldownVisitAt = started
-        state.cooldownVisitDurSec = dur
-        logInfo "Motion during the cooldown lasted ${fmtSecs(dur)} -- counts as a visit, " +
-                "starting a sequence when the cooldown ends"
-        addHistory("Cat visit during cooldown (${fmtSecs(dur)}); will clean after it")
+    if (!state.cooldownMotionFirstAt) state.cooldownMotionFirstAt = started
+    int total = ((state.cooldownMotionTotalSec ?: 0) as int) + dur
+    state.cooldownMotionTotalSec = total
+    if (state.cooldownVisitAt) {
+        state.cooldownVisitDurSec = total
+        logInfo "More motion during the cooldown (${fmtSecs(dur)}, ${fmtSecs(total)} in all)"
+    } else if (total >= cooldownVisitSetting()) {
+        state.cooldownVisitAt = state.cooldownMotionFirstAt
+        state.cooldownVisitDurSec = total
+        logInfo "Motion during the cooldown lasted ${fmtSecs(dur)} (${fmtSecs(total)} in all) -- " +
+                "counts as a visit, starting a sequence when the cooldown ends"
+        addHistory("Cat visit during cooldown (${fmtSecs(total)}); will clean after it")
     } else {
-        logInfo "Motion during the cooldown lasted ${fmtSecs(dur)} -- under " +
-                "${cooldownVisitSetting()}s, ignored"
+        logInfo "Motion during the cooldown lasted ${fmtSecs(dur)} (${fmtSecs(total)} in all) -- " +
+                "under ${cooldownVisitSetting()}s so far"
     }
     if (inCooldown()) {
         scheduleCooldownMotionCheck()
@@ -1735,7 +1747,8 @@ private void noteCooldownMotionInactive() {
 private void scheduleCooldownMotionCheck() {
     long at = (state.cooldownUntil ?: now()) as long
     if (state.cooldownMotionStart) {
-        at = Math.max(at, (state.cooldownMotionStart as long) + cooldownVisitSetting() * 1000L)
+        int need = Math.max(0, cooldownVisitSetting() - ((state.cooldownMotionTotalSec ?: 0) as int))
+        at = Math.max(at, (state.cooldownMotionStart as long) + need * 1000L)
     }
     int secs = Math.max(1, (((at - now()) / 1000) as int) + 1)
     scheduleTimer(secs, "cooldownMotionCheck")
@@ -1748,6 +1761,8 @@ private void clearCooldownMotion(String why) {
     state.cooldownMotionStart = null
     state.cooldownVisitAt = null
     state.cooldownVisitDurSec = null
+    state.cooldownMotionTotalSec = null
+    state.cooldownMotionFirstAt = null
     clearTimer("cooldownMotionCheck")
 }
 
@@ -1766,7 +1781,7 @@ def cooldownMotionCheck() {
     boolean visit = state.cooldownVisitAt != null
     Long started = state.cooldownMotionStart as Long
     if (!visit && started) {
-        int sofar = ((now() - started) / 1000) as int
+        int sofar = (((now() - started) / 1000) as int) + ((state.cooldownMotionTotalSec ?: 0) as int)
         if (sofar >= cooldownVisitSetting()) {
             visit = true
             logInfo "Motion that began during the cooldown has lasted ${fmtSecs(sofar)} -- counts as a visit"

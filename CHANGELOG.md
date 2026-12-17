@@ -4,6 +4,15 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.12.0
+Cooldown visit check adds up all motion bursts seen during the cooldown and the
+default threshold drops from 180s to 60s. On the Zooz ZSE18 (installed
+2026-12-15) a visit shows up as short bursts: on 2026-12-16 a cat used the box
+at 21:59, six minutes after a cycle, and the sensor reported 36s + 52s. Each
+burst was under 180s, so it was ignored and the box stayed dirty until 04:00.
+Video-confirmed Zooz visits so far: 79s, 84s, 88s (two bursts). A single Zooz
+trigger reads about 30-35s because of its 30s clear delay.
+
 ## 2.11.2
 "Reset to CLEAN now" (Status page) now clears everything, including the
 post-cycle cooldown -- it used to start a fresh cooldownSec (600s on the hub),
