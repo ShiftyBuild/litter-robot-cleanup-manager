@@ -32,12 +32,12 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
- *  2.12.1 Status light could stay on the fault color after a fault cleared:
- *         the hub reported the steady color but the Zigbee bulb ended on the
- *         last blink command (2026-12-20 08:38, light stayed red after a
- *         manual fix). The steady color is now sent again 5s and 30s after
- *         the blink stops, and the blink toggles every 2s instead of every 1s
- *         (it sent ~1,750 on/off cycles in an hour).
+ *  2.12.2 The fault light no longer blinks: it shows the fault color steadily
+ *         until the fault clears. The blink toggled the Zigbee bulb every
+ *         second (~1,750 on/off cycles in an hour) and on 2026-12-20 08:38
+ *         the bulb stayed red after the fault cleared -- the steady color went
+ *         out in the same second as the last blink command. (2.12.1 tried
+ *         re-sending the color after the blink instead; never installed.)
  *  2.12.0 Cooldown visit: motion bursts during the cooldown are added up and the
  *         default threshold drops 180s -> 60s. The Zooz sensor reports a visit
  *         as short bursts (2026-12-16 21:59 cat = 36s + 52s, missed).
@@ -146,7 +146,7 @@
  *         the devices each time the page is opened.
  *  2.7.0  Status light colors are now configurable per step. New "Status light
  *         colors" page (main page, Configuration) with one color choice each
- *         for CLEAN, WAIT, PULSE, REASSERT, LR-TIMER, CYCLING and the flashing
+ *         for CLEAN, WAIT, PULSE, REASSERT, LR-TIMER, CYCLING and the
  *         fault indicator, from a standard list (red, orange, yellow, green,
  *         cyan, blue, purple, pink, white). Every step except the fault can
  *         also be set to "light off". Defaults match the previous fixed
@@ -228,7 +228,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.12.1"
+@Field static final String APP_VERSION = "2.12.2"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -267,7 +267,7 @@ import groovy.transform.Field
 ]
 
 // One configurable color per step of the process. key is the state.phase value
-// (FAULT is not a phase -- it is the flashing indicator that overrides them all);
+// (FAULT is not a phase -- it is the indicator that overrides them all);
 // dflt is the color that step had before the colors became configurable.
 @Field static final List LIGHT_STEPS = [
     [key: "IDLE",      setting: "lightColorIdle",      dflt: "green",
@@ -283,16 +283,8 @@ import groovy.transform.Field
     [key: "CYCLING",   setting: "lightColorCycling",   dflt: "yellow",
      label: "CYCLING — drum is rotating"],
     [key: "FAULT",     setting: "lightColorFault",     dflt: "red",
-     label: "Fault — flashes this color until the fault is cleared"],
+     label: "Fault — shows this color until the fault is cleared"],
 ]
-
-// How often the fault indicator alternates between red and off, in seconds.
-@Field static final Integer FAULT_BLINK_INTERVAL_SEC = 2
-// After the fault blink stops, the steady color is sent again this many seconds
-// later (each entry once): the last blink command and the steady color go out
-// within the same second, and the Zigbee bulb can end on the blink color while
-// the hub reports the steady one (2026-12-20 08:38: hub said blue, bulb stayed red).
-@Field static final List LIGHT_RESYNC_SEC = [5, 30]
 
 // Minimum brightness the status light is boosted to right after a reset
 // (manual button or the fault-recovery auto-reset), so a dim normal brightness
@@ -479,8 +471,8 @@ def devicePage() {
 
         section("Optional — status light") {
             input "statusLight", "capability.colorControl",
-                title: "Notification light — shows which step the process is in, and flashes " +
-                        "on an unresolved fault",
+                title: "Notification light — shows which step the process is in, and the fault " +
+                        "color on an unresolved fault",
                 required: false
             paragraph "<small>Any color bulb works. The app turns it on and sets its color on " +
                       "every phase change. The color for each step is set on the Status light " +
@@ -783,7 +775,7 @@ def lightPage() {
 
         section("Color for each step") {
             LIGHT_STEPS.each { step ->
-                // The fault indicator flashes, so "off" would make it invisible.
+                // "Off" would make an unresolved fault invisible.
                 def opts = step.key == "FAULT" ? STATUS_COLOR_OPTIONS
                                                : STATUS_COLOR_OPTIONS + [off: "Light off"]
                 input step.setting, "enum",
@@ -1091,7 +1083,7 @@ private String processFlowText() {
     footer << "<b>Watchdog:</b> resets a sequence stuck longer than its calculated budget " +
               "(${fmtSecs(postReleaseBudgetSec())} after each release); never during a rotation"
     if (statusLight) {
-        footer << "<b>Fault:</b> light flashes ${STATUS_COLOR_OPTIONS[stepColor('FAULT')]?.toLowerCase()}; " +
+        footer << "<b>Fault:</b> light turns ${STATUS_COLOR_OPTIONS[stepColor('FAULT')]?.toLowerCase()}; " +
                   "clears on the reset button or a full manual cycle at the robot"
     } else {
         footer << "<b>Fault:</b> clears on the reset button or a full manual cycle at the robot"
@@ -1258,6 +1250,7 @@ def updated() {
         logWarn "Upgraded from version ${from} to ${APP_VERSION}"
         addHistory("Upgraded ${from} &rarr; ${APP_VERSION}")
         state.installedVersion = APP_VERSION
+        ["faultBlinking", "faultBlinkOn", "lightResyncStep"].each { state.remove(it) }
     }
 
     initialize()
@@ -1328,10 +1321,9 @@ private updateLabel() {
 // faultDev() may be a real physical switch when autoCreateOutputs is off, and
 // even the built-in virtual one goes through Hubitat's own command queue --
 // either way, currentValue() isn't guaranteed to reflect an off() this app just
-// sent in the same handler. That bit the status light specifically: a manual
-// reset calls unscheduleAll() (killing faultBlinkTick's self-correcting job)
-// before checking faultActive() again, so if the read-back was still stale at
-// that exact moment, nothing was left to ever flip the light back to green.
+// sent in the same handler. That bit the status light specifically (2.3.1): a
+// stale read-back at reset left the light on the fault color with nothing to
+// ever flip it back to green.
 // state.lastFault is set/cleared synchronously by this app itself, so checking
 // it instead has no such race.
 private boolean faultActive() {
@@ -2438,16 +2430,22 @@ private String stepColor(String stepKey) {
 }
 
 // Shows the configured color for the current step (see LIGHT_STEPS for the
-// defaults). An unresolved fault overrides every step with a flashing color so
-// it can never be mistaken for a normal phase.
+// defaults). An unresolved fault overrides every step with the fault color
+// (steady -- it used to blink, see 2.12.2).
 private void updateStatusLight() {
     if (!statusLight) return
 
     if (faultActive()) {
-        startFaultBlink()
+        // The light must never go dark while faulted.
+        clearTimer("statusLightOff")
+        try {
+            statusLight.on()
+            statusLight.setColor(STATUS_COLORS[stepColor("FAULT")] + [level: (statusLightLevel ?: 100) as int])
+        } catch (e) {
+            logWarn "Could not set status light (${statusLight.displayName}) to the fault color: ${e.message}"
+        }
         return
     }
-    stopFaultBlink()
 
     // Anything that is not a sequence phase counts as idle, as before.
     boolean idle = !(state.phase in ["WAIT", "PULSE", "REASSERT", "COUNTDOWN", "CYCLING"])
@@ -2494,69 +2492,10 @@ def statusLightOff() {
     state.statusLightBoosted = false
 }
 
-// Starts the flashing fault indicator if it isn't already running. Cancels
-// any pending auto-off first -- the light must never go dark while faulted.
-// Idempotent: repeated calls while a fault is already blinking are a no-op,
-// so a fault that logs multiple times (e.g. retries) doesn't restart the timing.
-private void startFaultBlink() {
-    clearTimer("statusLightOff")
-    if (state.faultBlinking) return
-    state.faultBlinking = true
-    state.faultBlinkOn = false
-    faultBlinkTick()
-}
-
-// Self-rescheduling toggle -- alternates the light between the fault color and off every
-// FAULT_BLINK_INTERVAL_SEC while the fault remains active. Stops itself (and
-// restores the correct steady color) the moment the fault clears, even if
-// nothing else happens to call updateStatusLight() in the meantime.
+// Left over from the fault blink (removed in 2.12.2): a blink job scheduled by
+// the old code can still fire once after the new code is pasted, before Done.
 def faultBlinkTick() {
-    if (!statusLight || !faultActive()) {
-        stopFaultBlink()
-        updateStatusLight()
-        return
-    }
-    state.faultBlinkOn = !state.faultBlinkOn
-    try {
-        if (state.faultBlinkOn) {
-            statusLight.on()
-            statusLight.setColor(STATUS_COLORS[stepColor("FAULT")] + [level: (statusLightLevel ?: 100) as int])
-        } else {
-            statusLight.off()
-        }
-    } catch (e) {
-        logWarn "Could not blink status light (${statusLight.displayName}): ${e.message}"
-    }
-    runIn(FAULT_BLINK_INTERVAL_SEC, "faultBlinkTick", [overwrite: true])
-}
-
-// Every path that clears a fault ends here (fault recovery, manual reset via
-// unscheduleAll(), faultBlinkTick noticing the clear), so the color re-send is
-// scheduled here too. fault() also calls this via unscheduleAll() while the
-// fault is active -- no re-send then.
-private void stopFaultBlink() {
-    if (!state.faultBlinking) return
-    state.faultBlinking = false
-    unschedule("faultBlinkTick")
-    if (statusLight && !faultActive()) {
-        state.lightResyncStep = 0
-        runIn(LIGHT_RESYNC_SEC[0] as int, "statusLightResync", [overwrite: true])
-    }
-}
-
-// Scheduled after the fault blink stops: sends the steady color again, in case
-// the bulb dropped or reordered it behind the last blink command. Does nothing
-// if a fault came back (the blink owns the light then).
-def statusLightResync() {
-    if (!statusLight || faultActive()) return
-    logDebug "Re-sending the status light color after the fault blink"
     updateStatusLight()
-    int next = ((state.lightResyncStep ?: 0) as int) + 1
-    state.lightResyncStep = next
-    if (next < LIGHT_RESYNC_SEC.size()) {
-        int delay = (LIGHT_RESYNC_SEC[next] as int) - (LIGHT_RESYNC_SEC[next - 1] as int)
-        runIn(Math.max(delay, 1), "statusLightResync", [overwrite: true])
-    }
 }
 
 private unscheduleAll() {
@@ -2564,7 +2503,6 @@ private unscheduleAll() {
      "reassertPulseDone", "confirmRotationDetected", "confirmUnexpectedRotation", "confirmHome", "confirmFaultRecoveryHome",
      "cycleTimeout", "watchdog", "statusLightOff", "countdownMotionCheck",
      "cooldownMotionCheck"].each { clearTimer(it) }
-    stopFaultBlink()
 }
 
 // ============================================================================

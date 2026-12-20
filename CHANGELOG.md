@@ -4,7 +4,16 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
-## 2.12.1
+## 2.12.2
+The fault light no longer blinks: on a fault the status light shows the fault
+color (red by default) steadily until the fault clears. User, 2026-12-20: "lets
+just get rid of the blink if thats causing issue." Removed `startFaultBlink`,
+`stopFaultBlink`, `FAULT_BLINK_INTERVAL_SEC` and the 2.12.1 re-send
+(`statusLightResync`, `LIGHT_RESYNC_SEC`). `faultBlinkTick()` stays as a stub
+that calls `updateStatusLight()`, for a blink job left scheduled by the old
+code. Done removes the old `faultBlinking`/`faultBlinkOn` state.
+
+## 2.12.1 (never installed, replaced by 2.12.2)
 Status light could stay on the fault color after the fault cleared. 2026-12-20:
 the robot reported drawer full overnight and ignored the 06:44 pulse plus two
 retries -> fault 07:37, light blinking red. The user emptied the drawer and
