@@ -32,6 +32,11 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.15.1 Clearing the sitter: a "Clear the sitter now" button removes the
+ *         address from the sitter email device and clears the address and
+ *         dates in the app; and (on by default) the address is removed
+ *         automatically the day after the Until date (daily 00:05 check, and
+ *         on Done). Mail server settings on the device are kept.
  *  2.15.0 App-managed sitter email device (Notifications -> Temporary contact):
  *         the app creates "Litter Robot Sitter Email" on Hubitat's built-in
  *         Email Notification driver; the user fills in its mail server once;
@@ -264,7 +269,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.15.0"
+@Field static final String APP_VERSION = "2.15.1"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -621,6 +626,16 @@ def notificationsPage() {
                     required: false, submitOnChange: true
                 String addrProblem = sitterAddressProblem()
                 if (addrProblem) paragraph "<small>${CHECK_BAD} ${addrProblem}</small>"
+                input "tempAutoClear", "bool",
+                    title: "Clear the sitter's address automatically after the Until date",
+                    defaultValue: true
+            }
+            if (tempUseSitterEmail || tempNotifyStart || tempNotifyEnd) {
+                input "btnClearSitter", "button",
+                    title: "Clear the sitter now (address and dates)"
+                paragraph "<small>Removes the address from the sitter email device and clears the " +
+                          "address and dates here. The device keeps its mail server settings. Devices " +
+                          "picked by hand above are not changed.</small>"
             }
             if (tempDevices() || tempNotifyStart || tempNotifyEnd) {
                 paragraph tempContactCheckText()
@@ -1409,7 +1424,14 @@ def initialize() {
     subscribe(catSensorRemote, "switch", "catSensorHandler")
     subscribe(drumContacts, "battery", "batteryHandler")
     if (tempNotifiers) subscribe(tempNotifiers, "lastStatus", "tempStatusHandler")
-    if (tempUseSitterEmail) applySitterEmail()
+    if (sitterAutoClearDue()) {
+        clearSitter("Until date (${fmtDay(tempDay(tempNotifyEnd))}) has passed", false)
+    } else if (tempUseSitterEmail) {
+        applySitterEmail()
+    }
+    if (tempUseSitterEmail || getChildDevice(dniFor("sitter-email"))) {
+        schedule("0 5 0 * * ?", "sitterAutoClearCheck")
+    }
     if (sitterEmailDev()) subscribe(sitterEmailDev(), "lastStatus", "tempStatusHandler")
     if (resetButtonDevice) {
         subscribe(resetButtonDevice, resetButtonAction ?: "pushed", "resetButtonHandler")
@@ -1537,6 +1559,9 @@ void appButtonHandler(String btn) {
             break
         case "btnResetTiming":
             resetTimingDefaults()
+            break
+        case "btnClearSitter":
+            clearSitter("cleared from the Notifications page", true)
             break
         case "btnCreateSitterEmail":
             createSitterEmailDev()
@@ -3030,7 +3055,9 @@ private String buildTempEmailBody(String msg, String advice, String boxState) {
 // app-managed sitter email device when that option is on (2.15.0).
 private List tempDevices() {
     List devs = (tempNotifiers ?: []) as List
-    def sitter = sitterEmailDev()
+    // The sitter device counts only once it has an address -- without one
+    // (not set yet, or cleared) a send would just fail.
+    def sitter = state.sitterEmailApplied ? sitterEmailDev() : null
     if (sitter && !devs.any { it.id == sitter.id }) devs = devs + [sitter]
     return devs
 }
@@ -3086,12 +3113,57 @@ private void applySitterEmail() {
         try { dev.updated() } catch (e) { logDebug "Sitter email updated() not callable: ${e.message}" }
         state.sitterEmailApplied = to
         state.sitterEmailAppliedAt = now()
+        state.sitterEmailClearedAt = null
         state.sitterEmailError = null
         logInfo "Sitter email address set on ${dev.displayName}"
     } catch (e) {
         state.sitterEmailError = "could not set the address on the device: ${e.message}"
         logWarn "Could not set the sitter email address on ${dev.displayName}: ${e.message}"
     }
+}
+
+// The address is written into the device's settings, so it stays there until
+// something removes it: the button, or the day after the Until date.
+private boolean sitterAutoClearDue() {
+    if (tempAutoClear == false) return false
+    String end = tempDay(tempNotifyEnd)
+    if (!end || todayDay() <= end) return false
+    return state.sitterEmailApplied || cleanSitterAddress()
+}
+
+// Daily at 00:05 (scheduled in initialize()).
+def sitterAutoClearCheck() {
+    if (sitterAutoClearDue()) clearSitter("Until date (${fmtDay(tempDay(tempNotifyEnd))}) has passed", false)
+}
+
+// Removes the sitter's address from the app-managed email device and from the
+// app; with clearDates also the From/Until dates. Mail server settings on the
+// device are kept for the next sitter.
+private void clearSitter(String why, boolean clearDates) {
+    def dev = getChildDevice(dniFor("sitter-email"))
+    String deviceNote = ""
+    if (dev) {
+        try {
+            dev.removeSetting("smtpToEmails")
+        } catch (e) {
+            try {
+                dev.updateSetting("smtpToEmails", [type: "text", value: ""])
+            } catch (e2) {
+                deviceNote = " -- could not clear the device's To address (${e2.message}); clear it on the device"
+            }
+        }
+    }
+    app.removeSetting("tempEmailTo")
+    if (clearDates) {
+        app.removeSetting("tempNotifyStart")
+        app.removeSetting("tempNotifyEnd")
+    }
+    state.sitterEmailApplied = null
+    state.sitterEmailClearedAt = now()
+    state.sitterEmailClearedWhy = why + deviceNote
+    logInfo "Sitter cleared: ${why}${deviceNote}"
+    addHistory("Sitter address cleared (${why})")
+    if (deviceNote) sendNotif "Litter Robot: sitter address not removed from ${dev.displayName}${deviceNote}."
 }
 
 private String sitterEmailSetupText() {
@@ -3112,7 +3184,11 @@ private String sitterEmailSetupText() {
         lines << "Device: ${link} (mail server settings live there)."
     }
     String to = cleanSitterAddress()
-    if (!to) {
+    if (!to && state.sitterEmailClearedAt) {
+        lines << "${CHECK_OK} No sitter address on the device -- cleared " +
+                 "${fmt(state.sitterEmailClearedAt as Long)} (${htmlEscape(state.sitterEmailClearedWhy as String)}). " +
+                 "Type a new address below for the next sitter."
+    } else if (!to) {
         lines << "${CHECK_WARN} Step 3: type the sitter's address below and press Done (or the test button)."
     } else if (state.sitterEmailApplied == to) {
         lines << "${CHECK_OK} Address set on the device: ${htmlEscape(to)} " +

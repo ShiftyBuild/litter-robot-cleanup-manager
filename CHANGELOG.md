@@ -4,6 +4,22 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.15.1
+Quick, safe clearing of the sitter's address. User, 2026-12-20: "as our mail
+server settings are going to have a hard coded recipient address, we need a
+way to clear these quickly and easily". Button `btnClearSitter` "Clear the
+sitter now (address and dates)" -> `clearSitter()`: `removeSetting
+("smtpToEmails")` on the sitter device (fallback: set it empty; if both fail,
+the owner is notified to clear it by hand), `app.removeSetting` for
+`tempEmailTo`, `tempNotifyStart`, `tempNotifyEnd`. Mail server settings on the
+device stay. `tempAutoClear` (default on): `sitterAutoClearCheck` daily at
+00:05 plus a check on Done remove the address (not the dates) once today is
+after the Until date. The page shows "No sitter address on the device --
+cleared <time> (<why>)". The sitter device now counts as a temporary-contact
+device only while an address is set on it (`state.sitterEmailApplied`), so an
+alert never goes to an email device with no recipient. Devices picked by hand
+are never changed.
+
 ## 2.15.0
 App-managed sitter email device, option A (user, 2026-12-20: "Yes, lets do A").
 `sendEmail(message, subject)` has no recipient and apps can't change another
