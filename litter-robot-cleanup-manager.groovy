@@ -32,6 +32,12 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.12.1 Status light could stay on the fault color after a fault cleared:
+ *         the hub reported the steady color but the Zigbee bulb ended on the
+ *         last blink command (2026-12-20 08:38, light stayed red after a
+ *         manual fix). The steady color is now sent again 5s and 30s after
+ *         the blink stops, and the blink toggles every 2s instead of every 1s
+ *         (it sent ~1,750 on/off cycles in an hour).
  *  2.12.0 Cooldown visit: motion bursts during the cooldown are added up and the
  *         default threshold drops 180s -> 60s. The Zooz sensor reports a visit
  *         as short bursts (2026-12-16 21:59 cat = 36s + 52s, missed).
@@ -222,7 +228,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.12.0"
+@Field static final String APP_VERSION = "2.12.1"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -281,7 +287,12 @@ import groovy.transform.Field
 ]
 
 // How often the fault indicator alternates between red and off, in seconds.
-@Field static final Integer FAULT_BLINK_INTERVAL_SEC = 1
+@Field static final Integer FAULT_BLINK_INTERVAL_SEC = 2
+// After the fault blink stops, the steady color is sent again this many seconds
+// later (each entry once): the last blink command and the steady color go out
+// within the same second, and the Zigbee bulb can end on the blink color while
+// the hub reports the steady one (2026-12-20 08:38: hub said blue, bulb stayed red).
+@Field static final List LIGHT_RESYNC_SEC = [5, 30]
 
 // Minimum brightness the status light is boosted to right after a reset
 // (manual button or the fault-recovery auto-reset), so a dim normal brightness
@@ -2519,10 +2530,33 @@ def faultBlinkTick() {
     runIn(FAULT_BLINK_INTERVAL_SEC, "faultBlinkTick", [overwrite: true])
 }
 
+// Every path that clears a fault ends here (fault recovery, manual reset via
+// unscheduleAll(), faultBlinkTick noticing the clear), so the color re-send is
+// scheduled here too. fault() also calls this via unscheduleAll() while the
+// fault is active -- no re-send then.
 private void stopFaultBlink() {
     if (!state.faultBlinking) return
     state.faultBlinking = false
     unschedule("faultBlinkTick")
+    if (statusLight && !faultActive()) {
+        state.lightResyncStep = 0
+        runIn(LIGHT_RESYNC_SEC[0] as int, "statusLightResync", [overwrite: true])
+    }
+}
+
+// Scheduled after the fault blink stops: sends the steady color again, in case
+// the bulb dropped or reordered it behind the last blink command. Does nothing
+// if a fault came back (the blink owns the light then).
+def statusLightResync() {
+    if (!statusLight || faultActive()) return
+    logDebug "Re-sending the status light color after the fault blink"
+    updateStatusLight()
+    int next = ((state.lightResyncStep ?: 0) as int) + 1
+    state.lightResyncStep = next
+    if (next < LIGHT_RESYNC_SEC.size()) {
+        int delay = (LIGHT_RESYNC_SEC[next] as int) - (LIGHT_RESYNC_SEC[next - 1] as int)
+        runIn(Math.max(delay, 1), "statusLightResync", [overwrite: true])
+    }
 }
 
 private unscheduleAll() {

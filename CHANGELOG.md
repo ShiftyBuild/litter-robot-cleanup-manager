@@ -4,6 +4,18 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.12.1
+Status light could stay on the fault color after the fault cleared. 2026-12-20:
+the robot reported drawer full overnight and ignored the 06:44 pulse plus two
+retries -> fault 07:37, light blinking red. The user emptied the drawer and
+cycled the robot at 08:35; the app cleared the fault at 08:38:04 and the hub
+logged the light as blue 20%, but the bulb (Zigbee, "Advanced Zigbee RGBW
+Bulb") stayed red. The blink toggled every 1s (~1,750 on/off cycles in that
+hour) and the steady color went out in the same second as the last blink
+command, so the bulb ended on the blink color. Now `stopFaultBlink()` schedules
+`statusLightResync`, which sends the steady color again 5s and 30s after the
+blink stops (skipped if a fault is back), and `FAULT_BLINK_INTERVAL_SEC` is 2.
+
 ## 2.12.0
 Cooldown visit check adds up all motion bursts seen during the cooldown and the
 default threshold drops from 180s to 60s. On the Zooz ZSE18 (installed
