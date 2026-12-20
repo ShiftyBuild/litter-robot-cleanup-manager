@@ -32,6 +32,8 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.13.2 Temporary contact section refreshes when a device or date is
+ *         picked, so the test button and the active/ended status show at once.
  *  2.13.1 Temporary contact: a device with sendEmail (Hubitat's Email
  *         Notification driver) gets an email with its own subject ("Litter
  *         Robot: FAULT -- needs attention", "... fault cleared", etc.) and a
@@ -245,7 +247,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.13.1"
+@Field static final String APP_VERSION = "2.13.2"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -536,9 +538,12 @@ def devicePage() {
 
         section("Optional — temporary contact (e.g. a pet sitter)") {
             input "tempNotifiers", "capability.notification",
-                title: "Also send errors and faults to", multiple: true, required: false
-            input "tempNotifyStart", "date", title: "From (first day)", required: false
-            input "tempNotifyEnd", "date", title: "Until (last day)", required: false
+                title: "Also send errors and faults to", multiple: true, required: false,
+                submitOnChange: true
+            input "tempNotifyStart", "date", title: "From (first day)", required: false,
+                submitOnChange: true
+            input "tempNotifyEnd", "date", title: "Until (last day)", required: false,
+                submitOnChange: true
             paragraph "<small>Between these dates (both days included, hub time zone) faults, " +
                       "a stalled sequence, a stuck cat sensor and a robot ignoring the pulse also go " +
                       "to these devices, plus a note when a fault clears. Nothing else is sent to them. " +

@@ -4,6 +4,12 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.13.2
+Temporary contact inputs (`tempNotifiers`, `tempNotifyStart`, `tempNotifyEnd`)
+now `submitOnChange`: the test button (shown only once a device is picked) and
+the "Now: ... (active / starts / ended)" line appear right away instead of
+after reopening the Devices page.
+
 ## 2.13.1
 Temporary contact gets real emails. User, 2026-12-20: "The send email option
 should only be for the cat sitter and be in addition to the current
