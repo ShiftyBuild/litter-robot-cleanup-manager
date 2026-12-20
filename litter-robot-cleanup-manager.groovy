@@ -32,6 +32,12 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.13.0 Temporary contact (Devices -> notifications): extra notification
+ *         devices that also get errors and faults between a From and Until
+ *         date (both days included) -- for a pet sitter while away. They get:
+ *         fault, stalled sequence, stuck cat sensor, pulse ignored twice, and
+ *         a "fault cleared" note. Test button sends them a message. Fault
+ *         notifications now start "FAULT --".
  *  2.12.3 Cat sensor check records "no response" when the drum never moves
  *         after a release (each retry counts), with a red mark and its own
  *         count on the Status page -- before, only a drum start was checked,
@@ -234,7 +240,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.12.3"
+@Field static final String APP_VERSION = "2.13.0"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -521,6 +527,22 @@ def devicePage() {
             input "notifyForcedRelease", "bool",
                 title: "Notify when a hold is force-released (max hold or restriction cap)",
                 defaultValue: true
+        }
+
+        section("Optional — temporary contact (e.g. a pet sitter)") {
+            input "tempNotifiers", "capability.notification",
+                title: "Also send errors and faults to", multiple: true, required: false
+            input "tempNotifyStart", "date", title: "From (first day)", required: false
+            input "tempNotifyEnd", "date", title: "Until (last day)", required: false
+            paragraph "<small>Between these dates (both days included, hub time zone) faults, " +
+                      "a stalled sequence, a stuck cat sensor and a robot ignoring the pulse also go " +
+                      "to these devices, plus a note when a fault clears. Nothing else is sent to them. " +
+                      "No From date = starts now; no Until date = never active. Hubitat has no email of " +
+                      "its own: use the Hubitat app on their phone or an email notifier device." +
+                      (tempNotifiers ? "<br>Now: <b>${tempContactStatus()}</b>" : "") + "</small>"
+            if (tempNotifiers) {
+                input "btnTempTest", "button", title: "Send a test message to the temporary contact"
+            }
         }
 
         section("Optional — battery monitoring") {
@@ -864,6 +886,7 @@ private deviceSummary() {
         bits << lightBit
     }
     if (notifiers) bits << "${notifiers.size()} notifier(s)"
+    if (tempNotifiers) bits << "temporary contact: ${tempContactStatus()}"
     if (batteryMonitorEnabled != false) bits << "battery alert <${batteryThreshold ?: 50}%"
     if (resetButtonDevice) {
         bits << "reset button: ${resetButtonDevice.displayName} #${resetButtonNumber ?: 1} (${resetButtonAction ?: 'pushed'})"
@@ -1398,6 +1421,9 @@ void appButtonHandler(String btn) {
         case "btnResetTiming":
             resetTimingDefaults()
             break
+        case "btnTempTest":
+            sendTempTest()
+            break
         case "btnClearHistory":
             state.history = []
             logInfo "Event history cleared"
@@ -1417,6 +1443,7 @@ void appButtonHandler(String btn) {
 private void performManualReset(String source, boolean startCooldown = true) {
     logWarn "Manual reset requested (${source})"
     addHistory("Manual reset from ${phaseLabel(state.phase)} (${source})")
+    if (faultActive()) notifyTempFaultCleared("reset (${source})")
     faultDev()?.off()
     state.lastFault = null
     state.lastFaultReason = null
@@ -1444,6 +1471,7 @@ private void performManualReset(String source, boolean startCooldown = true) {
 private void faultRecoveryComplete() {
     logInfo "Drum completed a full cycle while faulted -- treating as a manual fix, clearing fault"
     addHistory("Fault cleared automatically after a manual clean cycle on the robot")
+    notifyTempFaultCleared("the robot ran a full clean cycle")
     faultDev()?.off()
     state.lastFault = null
     state.lastFaultReason = null
@@ -2080,7 +2108,7 @@ def watchdog() {
     }
     logWarn "Watchdog fired -- sequence stuck in ${state.phase} past its calculated time budget"
     addHistory("Watchdog reset from ${phaseLabel(state.phase)}")
-    sendNotif "Litter Robot: cleanup sequence stalled in ${phaseLabel(state.phase)} and was reset automatically."
+    sendAlert "Litter Robot: cleanup sequence stalled in ${phaseLabel(state.phase)} and was reset automatically."
     resetToIdle()
 }
 
@@ -2312,7 +2340,7 @@ private fault(String reason) {
         state.faultRecoveryRotationAt = null
     }
     faultDev()?.on()
-    sendNotif "Litter Robot: ${reason}"
+    sendAlert "Litter Robot: FAULT -- ${reason}"
 
     // Clear timers and restore control, but leave the fault indicator set so the
     // status page and app label show that something needs attention.
@@ -2400,7 +2428,7 @@ def verifyCatSensor() {
     catSensorRemote.off()
     if (tries > CAT_VERIFY_MAX_RETRIES && !state.catSensorStuckNotified) {
         state.catSensorStuckNotified = true
-        sendNotif "Litter Robot: ${catSensorRemote.displayName} did not turn off after ${tries} attempts " +
+        sendAlert "Litter Robot: ${catSensorRemote.displayName} did not turn off after ${tries} attempts " +
                   "-- it may be stuck ON. Still retrying."
     }
     scheduleTimer(tries > CAT_VERIFY_MAX_RETRIES ? CAT_OFF_RETRY_SEC : CAT_VERIFY_DELAY_SEC, "verifyCatSensor")
@@ -2625,7 +2653,7 @@ private void checkPulseResponse(Long rotationAt) {
         if (result == "missed") {
             state.pulseMissStreak = ((state.pulseMissStreak ?: 0) as int) + 1
             if (state.pulseMissStreak == 2) {
-                sendNotif "Litter Robot: the robot ignored the cat sensor pulse twice in a row -- " +
+                sendAlert "Litter Robot: the robot ignored the cat sensor pulse twice in a row -- " +
                           "check ${catSensorRemote.displayName} and its wiring to the robot."
             }
         }
@@ -2772,6 +2800,71 @@ private void addHistory(String entry) {
 // and Groovy's dynamic dispatch can resolve to it in unexpected ways.
 private void sendNotif(String msg) {
     notifiers?.each { it.deviceNotification(msg) }
+}
+
+// Errors and faults: the normal notifiers, plus the temporary contact while
+// its dates are active (2.13.0).
+private void sendAlert(String msg) {
+    sendNotif(msg)
+    if (tempContactActive()) {
+        tempNotifiers.each { it.deviceNotification(msg) }
+        logInfo "Also sent to the temporary contact: ${msg}"
+    }
+}
+
+// Only the temporary contact gets this -- it tells them the fault they were
+// sent is handled, so they don't go check the robot for nothing.
+private void notifyTempFaultCleared(String how) {
+    if (!tempContactActive()) return
+    tempNotifiers.each { it.deviceNotification("Litter Robot: fault cleared -- ${how}. Back to normal.") }
+}
+
+private void sendTempTest() {
+    if (!tempNotifiers) return
+    String msg = "Litter Robot: test message. This device gets litter box errors and faults " +
+                 "(${tempContactStatus()})."
+    tempNotifiers.each { it.deviceNotification(msg) }
+    logInfo "Test message sent to the temporary contact"
+    addHistory("Test message sent to the temporary contact")
+}
+
+// Hubitat "date" inputs come back as yyyy-MM-dd (some versions add a time
+// part); only the day matters. Same-format strings compare correctly.
+private String tempDay(def v) {
+    return v ? v.toString().take(10) : null
+}
+
+private String todayDay() {
+    return new Date().format("yyyy-MM-dd", location.timeZone)
+}
+
+private boolean tempContactActive() {
+    if (!tempNotifiers) return false
+    String end = tempDay(tempNotifyEnd)
+    if (!end) return false
+    String start = tempDay(tempNotifyStart)
+    String today = todayDay()
+    return (!start || today >= start) && today <= end
+}
+
+// "2026-12-22" -> "Dec 22" without date parsing (kept sandbox-safe).
+private String fmtDay(String day) {
+    List months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    def m = day =~ /^(\d{4})-(\d{2})-(\d{2})$/
+    if (!m.matches()) return day
+    int mon = m.group(2) as int
+    return (mon >= 1 && mon <= 12) ? "${months[mon - 1]} ${m.group(3) as int}" : day
+}
+
+private String tempContactStatus() {
+    String start = tempDay(tempNotifyStart)
+    String end = tempDay(tempNotifyEnd)
+    String names = tempNotifiers ? tempNotifiers*.displayName.join(", ") : "nobody"
+    if (!end) return "${names} -- no Until date set, not active"
+    String range = (start ? "${fmtDay(start)} – " : "now – ") + fmtDay(end)
+    String today = todayDay()
+    String when = tempContactActive() ? "active" : (today > end ? "ended" : "starts ${fmtDay(start)}")
+    return "${names}, ${range} (${when})"
 }
 
 private void logDebug(String msg) { if (logEnable) log.debug "${app.label}: ${msg}" }

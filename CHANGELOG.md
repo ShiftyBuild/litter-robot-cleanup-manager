@@ -4,6 +4,22 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.13.0
+Temporary contact for errors and faults, e.g. a pet sitter while away. User,
+2026-12-20: "add an option for a temporary email notified person if there is
+an error ... set to a date so that between dates it would also notify that
+person". Devices -> "Optional — temporary contact": `tempNotifiers`
+(capability.notification), `tempNotifyStart` / `tempNotifyEnd` (date inputs,
+both days inclusive, hub time zone; no From = starts now, no Until = never
+active). `sendAlert()` sends to the normal notifiers plus the temporary contact
+while active; used for the fault, the watchdog stall reset, the cat sensor
+stuck on, and the pulse ignored twice. The temporary contact alone also gets
+"fault cleared" on a manual reset or fault auto-recovery. Test button
+(`btnTempTest`) and the contact's status (active / starts / ended) on the
+Devices summary. Hubitat has no email of its own -- the contact needs a
+notification device (Hubitat mobile app, or an email notifier driver). Fault
+notifications now start "FAULT --".
+
 ## 2.12.3
 Cat sensor check records a "no response" result each time the drum doesn't
 move within `countdownSec()` of a release (`rotateTimeout` ->
