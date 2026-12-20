@@ -32,6 +32,11 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.13.1 Temporary contact: a device with sendEmail (Hubitat's Email
+ *         Notification driver) gets an email with its own subject ("Litter
+ *         Robot: FAULT -- needs attention", "... fault cleared", etc.) and a
+ *         fuller body (what happened, what to do, time, box state) instead of
+ *         the short text. Other devices and the normal notifiers: unchanged.
  *  2.13.0 Temporary contact (Devices -> notifications): extra notification
  *         devices that also get errors and faults between a From and Until
  *         date (both days included) -- for a pet sitter while away. They get:
@@ -240,7 +245,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.13.0"
+@Field static final String APP_VERSION = "2.13.1"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -2108,7 +2113,10 @@ def watchdog() {
     }
     logWarn "Watchdog fired -- sequence stuck in ${state.phase} past its calculated time budget"
     addHistory("Watchdog reset from ${phaseLabel(state.phase)}")
-    sendAlert "Litter Robot: cleanup sequence stalled in ${phaseLabel(state.phase)} and was reset automatically."
+    sendAlert("Litter Robot: cleanup sequence stalled in ${phaseLabel(state.phase)} and was reset automatically.",
+              "Litter Robot: cleaning sequence reset",
+              "Nothing to do right now -- the app reset itself and starts again on the next cat visit. " +
+              "If these keep coming, check the light on the robot.")
     resetToIdle()
 }
 
@@ -2340,7 +2348,12 @@ private fault(String reason) {
         state.faultRecoveryRotationAt = null
     }
     faultDev()?.on()
-    sendAlert "Litter Robot: FAULT -- ${reason}"
+    sendAlert("Litter Robot: FAULT -- ${reason}",
+              "Litter Robot: FAULT -- needs attention",
+              "The box will not be cleaned automatically until this is fixed. Check the light on the " +
+              "robot: if the waste drawer is full, empty it. Then press the Cycle button on the robot. " +
+              "Once the drum finishes a full turn the fault clears by itself and you will get a " +
+              "\"fault cleared\" email.")
 
     // Clear timers and restore control, but leave the fault indicator set so the
     // status page and app label show that something needs attention.
@@ -2428,8 +2441,11 @@ def verifyCatSensor() {
     catSensorRemote.off()
     if (tries > CAT_VERIFY_MAX_RETRIES && !state.catSensorStuckNotified) {
         state.catSensorStuckNotified = true
-        sendAlert "Litter Robot: ${catSensorRemote.displayName} did not turn off after ${tries} attempts " +
-                  "-- it may be stuck ON. Still retrying."
+        sendAlert("Litter Robot: ${catSensorRemote.displayName} did not turn off after ${tries} attempts " +
+                  "-- it may be stuck ON. Still retrying.",
+                  "Litter Robot: cat sensor stuck on",
+                  "The robot may not clean on its own while this lasts. If the box looks dirty, press the " +
+                  "Cycle button on the robot.")
     }
     scheduleTimer(tries > CAT_VERIFY_MAX_RETRIES ? CAT_OFF_RETRY_SEC : CAT_VERIFY_DELAY_SEC, "verifyCatSensor")
 }
@@ -2653,8 +2669,11 @@ private void checkPulseResponse(Long rotationAt) {
         if (result == "missed") {
             state.pulseMissStreak = ((state.pulseMissStreak ?: 0) as int) + 1
             if (state.pulseMissStreak == 2) {
-                sendAlert "Litter Robot: the robot ignored the cat sensor pulse twice in a row -- " +
-                          "check ${catSensorRemote.displayName} and its wiring to the robot."
+                sendAlert("Litter Robot: the robot ignored the cat sensor pulse twice in a row -- " +
+                          "check ${catSensorRemote.displayName} and its wiring to the robot.",
+                          "Litter Robot: robot not responding",
+                          "Check the light on the robot: if the waste drawer is full, empty it, then press " +
+                          "the Cycle button on the robot.")
             }
         }
     }
@@ -2802,13 +2821,14 @@ private void sendNotif(String msg) {
     notifiers?.each { it.deviceNotification(msg) }
 }
 
-// Errors and faults: the normal notifiers, plus the temporary contact while
-// its dates are active (2.13.0).
-private void sendAlert(String msg) {
+// Errors and faults: the normal notifiers get msg exactly as before; the
+// temporary contact (while its dates are active) also gets it -- as an email
+// with subject and a fuller body when its device can (2.13.1).
+private void sendAlert(String msg, String subject, String advice) {
     sendNotif(msg)
     if (tempContactActive()) {
-        tempNotifiers.each { it.deviceNotification(msg) }
-        logInfo "Also sent to the temporary contact: ${msg}"
+        sendTemp(subject, msg, advice)
+        logInfo "Also sent to the temporary contact: ${subject}"
     }
 }
 
@@ -2816,16 +2836,52 @@ private void sendAlert(String msg) {
 // sent is handled, so they don't go check the robot for nothing.
 private void notifyTempFaultCleared(String how) {
     if (!tempContactActive()) return
-    tempNotifiers.each { it.deviceNotification("Litter Robot: fault cleared -- ${how}. Back to normal.") }
+    // Sent just before the fault state is cleared, so name the box state here.
+    sendTemp("Litter Robot: fault cleared", "Litter Robot: fault cleared -- ${how}. Back to normal.",
+             "Nothing to do -- the box is cleaned automatically again.", phaseLabel("IDLE"))
 }
 
 private void sendTempTest() {
     if (!tempNotifiers) return
-    String msg = "Litter Robot: test message. This device gets litter box errors and faults " +
-                 "(${tempContactStatus()})."
-    tempNotifiers.each { it.deviceNotification(msg) }
+    sendTemp("Litter Robot: test message",
+             "Litter Robot: test message. This device gets litter box errors and faults " +
+             "(${tempContactStatus()}).",
+             "Nothing to do -- this only checks that messages reach you.")
     logInfo "Test message sent to the temporary contact"
     addHistory("Test message sent to the temporary contact")
+}
+
+// A device with sendEmail(message, subject) (Hubitat's Email Notification
+// driver) gets the email; any other device gets the short text as before.
+private void sendTemp(String subject, String msg, String advice, String boxState = null) {
+    String body = buildTempEmailBody(msg, advice, boxState)
+    tempNotifiers.each { dev ->
+        try {
+            if (dev.hasCommand("sendEmail")) {
+                dev.sendEmail(body, subject)
+            } else {
+                dev.deviceNotification(msg)
+            }
+        } catch (e) {
+            logWarn "Could not send to the temporary contact ${dev.displayName}: ${e.message}"
+        }
+    }
+}
+
+private String buildTempEmailBody(String msg, String advice, String boxState) {
+    String end = tempDay(tempNotifyEnd)
+    List lines = [
+        msg.replaceFirst(/^Litter Robot: /, ""),
+        "",
+        "What to do: ${advice}",
+        "",
+        "Time: ${fmt(now())}",
+        "Litter box: ${boxState ?: (faultActive() ? 'FAULT' : phaseLabel(state.phase))}",
+        "",
+        "Sent by the Litter Robot Cleanup Manager on the Hubitat hub" +
+            (end ? " -- you get these until ${fmtDay(end)}." : "."),
+    ]
+    return lines.join("\n")
 }
 
 // Hubitat "date" inputs come back as yyyy-MM-dd (some versions add a time

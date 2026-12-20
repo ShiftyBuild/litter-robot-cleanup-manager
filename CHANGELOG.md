@@ -4,6 +4,19 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.13.1
+Temporary contact gets real emails. User, 2026-12-20: "The send email option
+should only be for the cat sitter and be in addition to the current
+notifications." `sendTemp()`: a temporary-contact device with `sendEmail`
+(Hubitat's built-in Email Notification driver: `sendEmail(message, subject)`)
+gets an email with its own subject and a body built by
+`buildTempEmailBody()` -- what happened, "What to do", time, box state, and
+the Until date. It replaces the short text for that device, so no duplicate
+email. Devices without `sendEmail` still get the short text. The normal
+notifiers are unchanged. `sendAlert(msg, subject, advice)`. Subjects: "FAULT
+-- needs attention", "fault cleared", "cleaning sequence reset", "cat sensor
+stuck on", "robot not responding", "test message" (all "Litter Robot: ...").
+
 ## 2.13.0
 Temporary contact for errors and faults, e.g. a pet sitter while away. User,
 2026-12-20: "add an option for a temporary email notified person if there is
