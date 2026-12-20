@@ -4,6 +4,20 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.13.3
+Temporary contact check. User, 2026-12-20: "have a logic check when selecting
+the notification agent to check if its configured and ok". The app can't read
+another device's settings, so `tempDeviceCheck()` uses what it can see: a
+disabled device -> ✗; a device without `sendEmail` -> ✓ (short text, nothing
+more to check); an email device's `lastStatus` attribute -> "Sent" ✓ with time,
+"Configured" ⚠ (saved, not tested), "Error sending email ..." ✗ with the error,
+empty ⚠ (never set up). Date warnings: Until before From, Until passed, no
+Until. Shown under the selector (`tempContactCheckText()`), refreshed on pick
+(submitOnChange) and on reopening the page after the test button. New
+subscription `tempNotifiers.lastStatus` -> `tempStatusHandler`: a failed email
+to the temporary contact (test or real alert) logs, adds History, and notifies
+the owner's normal notifiers.
+
 ## 2.13.2
 Temporary contact inputs (`tempNotifiers`, `tempNotifyStart`, `tempNotifyEnd`)
 now `submitOnChange`: the test button (shown only once a device is picked) and

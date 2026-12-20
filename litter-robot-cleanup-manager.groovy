@@ -32,6 +32,10 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.13.3 Temporary contact check: each picked device shows OK / not tested /
+ *         FAILED (from an email device's lastStatus) or disabled, plus date
+ *         warnings (Until before From, passed, missing). A failed email to the
+ *         temporary contact notifies the owner's normal notifiers.
  *  2.13.2 Temporary contact section refreshes when a device or date is
  *         picked, so the test button and the active/ended status show at once.
  *  2.13.1 Temporary contact: a device with sendEmail (Hubitat's Email
@@ -247,7 +251,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.13.2"
+@Field static final String APP_VERSION = "2.13.3"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -311,6 +315,11 @@ import groovy.transform.Field
 // if statusLightLevel is already configured higher than this, that higher
 // value wins instead of dimming things down.
 @Field static final Integer RESET_NOTIFY_LEVEL = 20
+
+// Marks for the temporary contact check (devices page).
+@Field static final String CHECK_OK = "<b style='color:#080'>&#10003;</b>"
+@Field static final String CHECK_WARN = "<b style='color:#c80'>&#9888;</b>"
+@Field static final String CHECK_BAD = "<b style='color:#c00'>&#10007;</b>"
 
 // Cat-sensor command verification: how long after an on()/off() to read the
 // switch back, and how many resends to try before treating it as failed.
@@ -550,8 +559,13 @@ def devicePage() {
                       "No From date = starts now; no Until date = never active. Hubitat has no email of " +
                       "its own: use the Hubitat app on their phone or an email notifier device." +
                       (tempNotifiers ? "<br>Now: <b>${tempContactStatus()}</b>" : "") + "</small>"
+            if (tempNotifiers || tempNotifyStart || tempNotifyEnd) {
+                paragraph tempContactCheckText()
+            }
             if (tempNotifiers) {
                 input "btnTempTest", "button", title: "Send a test message to the temporary contact"
+                paragraph "<small>An email takes a few seconds to send: reopen this page to see " +
+                          "the result above.</small>"
             }
         }
 
@@ -1311,6 +1325,7 @@ def initialize() {
     subscribe(enableSwitch, "switch", "enableSwitchHandler")
     subscribe(catSensorRemote, "switch", "catSensorHandler")
     subscribe(drumContacts, "battery", "batteryHandler")
+    if (tempNotifiers) subscribe(tempNotifiers, "lastStatus", "tempStatusHandler")
     if (resetButtonDevice) {
         subscribe(resetButtonDevice, resetButtonAction ?: "pushed", "resetButtonHandler")
     }
@@ -2887,6 +2902,59 @@ private String buildTempEmailBody(String msg, String advice, String boxState) {
             (end ? " -- you get these until ${fmtDay(end)}." : "."),
     ]
     return lines.join("\n")
+}
+
+// Checks for the temporary contact section (2.13.3). The app can't read a
+// device's settings (address, password, port), so for an email device the
+// real test is its lastStatus attribute: "Configured" after Save, "Sent"
+// after a good send, "Error sending email ..." after a failed one.
+private String tempContactCheckText() {
+    List lines = []
+    tempNotifiers?.each { dev ->
+        lines << "${dev.displayName}: ${tempDeviceCheck(dev)}"
+    }
+    String start = tempDay(tempNotifyStart)
+    String end = tempDay(tempNotifyEnd)
+    if (start && end && end < start) {
+        lines << "${CHECK_BAD} Until (${fmtDay(end)}) is before From (${fmtDay(start)}) -- never active"
+    } else if (end && todayDay() > end) {
+        lines << "${CHECK_WARN} Until (${fmtDay(end)}) has passed -- not active"
+    } else if (tempNotifiers && !end) {
+        lines << "${CHECK_WARN} No Until date -- not active"
+    } else if (!tempNotifiers && (start || end)) {
+        lines << "${CHECK_WARN} Dates set but no device picked"
+    }
+    return "<small>" + lines.join("<br>") + "</small>"
+}
+
+private String tempDeviceCheck(dev) {
+    boolean disabled = false
+    try { disabled = dev.isDisabled() } catch (e) { }
+    if (disabled) return "${CHECK_BAD} device is disabled -- it won't send anything"
+    if (!dev.hasCommand("sendEmail")) {
+        return "${CHECK_OK} notification device -- gets the short text (no email check possible)"
+    }
+    String st = dev.currentValue("lastStatus") as String
+    def ev = null
+    try { ev = dev.currentState("lastStatus") } catch (e) { }
+    String when = ev?.date ? " (${fmt(ev.date.time as Long)})" : ""
+    if (!st) return "${CHECK_WARN} email device has not been set up or used yet -- open it, fill in the " +
+                    "settings, Save, then press the test button below"
+    if (st.startsWith("Error")) return "${CHECK_BAD} last email FAILED${when}: ${st}"
+    if (st == "Sent") return "${CHECK_OK} last email sent OK${when}"
+    if (st == "Configured") return "${CHECK_WARN} settings saved${when} but no email sent since -- " +
+                                   "press the test button below"
+    return "${CHECK_WARN} last status: ${st}${when}"
+}
+
+// An email to the temporary contact failed (test or real alert): tell the
+// owner on the normal notifiers, since the sitter is not getting alerts.
+def tempStatusHandler(evt) {
+    String v = evt.value as String
+    if (!v?.startsWith("Error")) return
+    logWarn "Email to the temporary contact failed (${evt.device.displayName}): ${v}"
+    addHistory("Temporary contact email failed")
+    sendNotif "Litter Robot: email to the temporary contact (${evt.device.displayName}) failed -- ${v}"
 }
 
 // Hubitat "date" inputs come back as yyyy-MM-dd (some versions add a time
