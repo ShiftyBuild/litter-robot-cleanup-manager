@@ -32,6 +32,12 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.15.0 App-managed sitter email device (Notifications -> Temporary contact):
+ *         the app creates "Litter Robot Sitter Email" on Hubitat's built-in
+ *         Email Notification driver; the user fills in its mail server once;
+ *         the sitter's address is typed in the app and written to the device
+ *         (smtpToEmails) on Done or the test button. "Remove app-created
+ *         devices" now removes only the switch outputs, never this device.
  *  2.14.1 Temporary contact email wording is configurable (Notifications):
  *         subject start, what-to-do text for faults, an extra note on every
  *         email, with a live preview. The page also says where the email
@@ -258,7 +264,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.14.1"
+@Field static final String APP_VERSION = "2.15.0"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -331,6 +337,9 @@ import groovy.transform.Field
     "robot: if the waste drawer is full, empty it. Then press the Cycle button on the robot. " +
     "Once the drum finishes a full turn the fault clears by itself and you will get a " +
     "\"fault cleared\" email."
+
+// Label of the app-managed sitter email device (2.15.0).
+@Field static final String SITTER_EMAIL_LABEL = "Litter Robot Sitter Email"
 
 // Marks for the temporary contact check (devices page).
 @Field static final String CHECK_OK = "<b style='color:#080'>&#10003;</b>"
@@ -423,7 +432,7 @@ def mainPage() {
             href name: "hrefNotifications", page: "notificationsPage",
                 title: "Notifications",
                 description: notificationsSummary(),
-                state: (notifiers || tempNotifiers) ? "complete" : null
+                state: (notifiers || tempDevices()) ? "complete" : null
             href name: "hrefLight", page: "lightPage",
                 title: "Status light colors",
                 description: lightSummary(),
@@ -559,7 +568,7 @@ def devicePage() {
 }
 
 private childStatusText() {
-    def existing = getChildDevices()
+    def existing = outputChildren()
     if (!existing) {
         return "<i>Devices will be created when you press Done.</i>"
     }
@@ -587,7 +596,7 @@ def notificationsPage() {
 
         section("Temporary contact (e.g. a pet sitter)") {
             input "tempNotifiers", "capability.notification",
-                title: "Also send errors and faults to", multiple: true, required: false,
+                title: "Also send errors and faults to (devices you set up yourself)", multiple: true, required: false,
                 submitOnChange: true
             input "tempNotifyStart", "date", title: "From (first day)", required: false,
                 submitOnChange: true
@@ -598,16 +607,30 @@ def notificationsPage() {
                       "to these devices, plus a note when a fault clears. Nothing else is sent to them. " +
                       "No From date = starts now; no Until date = never active. Hubitat has no email of " +
                       "its own: use the Hubitat app on their phone or an email notifier device." +
-                      (tempNotifiers ? "<br>Now: <b>${tempContactStatus()}</b>" : "") + "</small>"
-            if (tempNotifiers || tempNotifyStart || tempNotifyEnd) {
+                      (tempDevices() ? "<br>Now: <b>${tempContactStatus()}</b>" : "") + "</small>"
+            input "tempUseSitterEmail", "bool",
+                title: "Use an app-managed sitter email device (set the address here)",
+                defaultValue: false, submitOnChange: true
+            if (tempUseSitterEmail) {
+                paragraph sitterEmailSetupText()
+                if (!sitterEmailDev()) {
+                    input "btnCreateSitterEmail", "button", title: "Create the sitter email device"
+                }
+                input "tempEmailTo", "text",
+                    title: "Sitter's email address (several: separate with commas)",
+                    required: false, submitOnChange: true
+                String addrProblem = sitterAddressProblem()
+                if (addrProblem) paragraph "<small>${CHECK_BAD} ${addrProblem}</small>"
+            }
+            if (tempDevices() || tempNotifyStart || tempNotifyEnd) {
                 paragraph tempContactCheckText()
             }
-            if (tempNotifiers) {
+            if (tempDevices()) {
                 input "btnTempTest", "button", title: "Send a test message to the temporary contact"
                 paragraph "<small>An email takes a few seconds to send: reopen this page to see " +
                           "the result above.</small>"
             }
-            List emailDevs = (tempNotifiers ?: []).findAll { it.hasCommand("sendEmail") }
+            List emailDevs = (tempNotifiers ?: []).findAll { it.hasCommand("sendEmail") }  // picked by hand
             if (emailDevs) {
                 paragraph "<small><b>Where the email goes</b> is set on the email device itself, not " +
                           "here: open " + emailDevs.collect {
@@ -617,7 +640,7 @@ def notificationsPage() {
             }
         }
 
-        if (tempNotifiers?.any { it.hasCommand("sendEmail") }) {
+        if (tempDevices().any { it.hasCommand("sendEmail") }) {
             section("Temporary contact — email wording") {
                 input "tempSubjectPrefix", "text",
                     title: "Subject starts with", defaultValue: DEFAULT_TEMP_SUBJECT_PREFIX,
@@ -958,7 +981,7 @@ private boolean devicesReady() {
 private deviceSummary() {
     if (!devicesReady()) return "Not yet configured"
     def bits = ["${motionSensor.displayName}", "${drumContacts.size()} drum contact(s)"]
-    if (autoCreateOutputs) bits << "${getChildDevices().size()} app-managed output(s)"
+    if (autoCreateOutputs) bits << "${outputChildren().size()} app-managed output(s)"
     if (statusLight) {
         def lightBit = "status light: ${statusLight.displayName} @ ${statusLightLevel ?: 100}%"
         if (((statusLightAutoOffMinutes ?: 0) as int) > 0) lightBit += ", off ${statusLightAutoOffMinutes}m after clean"
@@ -973,7 +996,7 @@ private deviceSummary() {
 private String notificationsSummary() {
     def bits = []
     bits << (notifiers ? notifiers*.displayName.join(", ") : "no notification devices")
-    if (tempNotifiers) bits << "temporary contact: ${tempContactStatus()}"
+    if (tempDevices()) bits << "temporary contact: ${tempContactStatus()}"
     if (batteryMonitorEnabled != false) bits << "battery alert <${batteryThreshold ?: 50}%"
     return bits.join(" · ")
 }
@@ -1386,6 +1409,8 @@ def initialize() {
     subscribe(catSensorRemote, "switch", "catSensorHandler")
     subscribe(drumContacts, "battery", "batteryHandler")
     if (tempNotifiers) subscribe(tempNotifiers, "lastStatus", "tempStatusHandler")
+    if (tempUseSitterEmail) applySitterEmail()
+    if (sitterEmailDev()) subscribe(sitterEmailDev(), "lastStatus", "tempStatusHandler")
     if (resetButtonDevice) {
         subscribe(resetButtonDevice, resetButtonAction ?: "pushed", "resetButtonHandler")
     }
@@ -1470,8 +1495,15 @@ private void ensureChildDevices() {
     }
 }
 
+// Only the switch outputs -- the sitter email device holds mail server
+// settings the user typed in by hand, so it is never removed with them.
+private List outputChildren() {
+    Set outDnis = CHILD_SPECS.collect { dniFor(it.key) } as Set
+    return getChildDevices().findAll { it.deviceNetworkId in outDnis }
+}
+
 private void removeChildren() {
-    getChildDevices().each { dev ->
+    outputChildren().each { dev ->
         try {
             deleteChildDevice(dev.deviceNetworkId)
             logInfo "Removed child device '${dev.displayName}'"
@@ -1505,6 +1537,9 @@ void appButtonHandler(String btn) {
             break
         case "btnResetTiming":
             resetTimingDefaults()
+            break
+        case "btnCreateSitterEmail":
+            createSitterEmailDev()
             break
         case "btnTempTest":
             sendTempTest()
@@ -2918,7 +2953,8 @@ private void notifyTempFaultCleared(String how) {
 }
 
 private void sendTempTest() {
-    if (!tempNotifiers) return
+    if (tempUseSitterEmail) applySitterEmail()
+    if (!tempDevices()) return
     sendTemp("Litter Robot: test message",
              "Litter Robot: test message. This device gets litter box errors and faults " +
              "(${tempContactStatus()}).",
@@ -2932,7 +2968,7 @@ private void sendTempTest() {
 private void sendTemp(String subject, String msg, String advice, String boxState = null) {
     String body = buildTempEmailBody(msg, advice, boxState)
     subject = tempSubject(subject)
-    tempNotifiers.each { dev ->
+    tempDevices().each { dev ->
         try {
             if (dev.hasCommand("sendEmail")) {
                 dev.sendEmail(body, subject)
@@ -2988,13 +3024,112 @@ private String buildTempEmailBody(String msg, String advice, String boxState) {
     return lines.join("\n")
 }
 
+// ---- Temporary contact devices -------------------------------------------
+
+// Everything the temporary contact is sent to: devices picked by hand plus the
+// app-managed sitter email device when that option is on (2.15.0).
+private List tempDevices() {
+    List devs = (tempNotifiers ?: []) as List
+    def sitter = sitterEmailDev()
+    if (sitter && !devs.any { it.id == sitter.id }) devs = devs + [sitter]
+    return devs
+}
+
+private sitterEmailDev() {
+    return tempUseSitterEmail ? getChildDevice(dniFor("sitter-email")) : null
+}
+
+// Child device on Hubitat's built-in Email Notification driver. The user fills
+// in its mail server settings once (the app can't read them from another
+// device); the app only ever writes the To address (smtpToEmails).
+private void createSitterEmailDev() {
+    String dni = dniFor("sitter-email")
+    if (getChildDevice(dni)) return
+    try {
+        addChildDevice("hubitat", "Email Notification driver", dni,
+            [name: "Email Notification driver", label: SITTER_EMAIL_LABEL, isComponent: false])
+        logInfo "Created child device '${SITTER_EMAIL_LABEL}'"
+        addHistory("Created child device ${SITTER_EMAIL_LABEL}")
+        state.sitterEmailError = null
+        state.sitterEmailApplied = null
+    } catch (e) {
+        state.sitterEmailError = "could not create the device: ${e.message}"
+        logWarn "Could not create '${SITTER_EMAIL_LABEL}': ${e.message}. Create an Email Notification " +
+                "device by hand and pick it above instead."
+    }
+}
+
+private String cleanSitterAddress() {
+    return ((tempEmailTo ?: "") as String).split(",")*.trim().findAll { it }.join(",")
+}
+
+// null when fine (or empty), otherwise what's wrong with the typed address.
+private String sitterAddressProblem() {
+    String to = cleanSitterAddress()
+    if (!to) return null
+    List bad = to.split(",").findAll { !(it ==~ /[^@\s]+@[^@\s]+\.[^@\s]+/) }
+    return bad ? "doesn't look like an email address: ${bad.join(', ')}" : null
+}
+
+// Writes the To address into the sitter email device. Parent apps can call
+// any method on their own child devices, including updateSetting(); updated()
+// makes the driver pick it up (it reports lastStatus "Configured").
+private void applySitterEmail() {
+    def dev = sitterEmailDev()
+    String to = cleanSitterAddress()
+    if (!dev || !to || sitterAddressProblem()) return
+    // Only on a change: updated() resets the driver's lastStatus to
+    // "Configured", which would hide the last send result on every Done.
+    if (state.sitterEmailApplied == to) return
+    try {
+        dev.updateSetting("smtpToEmails", [type: "text", value: to])
+        try { dev.updated() } catch (e) { logDebug "Sitter email updated() not callable: ${e.message}" }
+        state.sitterEmailApplied = to
+        state.sitterEmailAppliedAt = now()
+        state.sitterEmailError = null
+        logInfo "Sitter email address set on ${dev.displayName}"
+    } catch (e) {
+        state.sitterEmailError = "could not set the address on the device: ${e.message}"
+        logWarn "Could not set the sitter email address on ${dev.displayName}: ${e.message}"
+    }
+}
+
+private String sitterEmailSetupText() {
+    def dev = sitterEmailDev()
+    List lines = []
+    if (state.sitterEmailError) lines << "${CHECK_BAD} ${htmlEscape(state.sitterEmailError as String)}"
+    if (!dev) {
+        lines << "Step 1: press the button below to create <b>${SITTER_EMAIL_LABEL}</b>."
+        return "<small>" + lines.join("<br>") + "</small>"
+    }
+    String link = "<a href='/device/edit/${dev.id}' target='_blank'>${dev.displayName}</a>"
+    String st = dev.currentValue("lastStatus") as String
+    if (!st) {
+        lines << "${CHECK_WARN} Step 2 (once): open ${link} and fill in the mail server settings -- the " +
+                 "same as your working email device (provider Custom SMTP, host, port 465, SSL/TLS, " +
+                 "username, password, From address). Leave the To address: the app sets it. Save Preferences."
+    } else {
+        lines << "Device: ${link} (mail server settings live there)."
+    }
+    String to = cleanSitterAddress()
+    if (!to) {
+        lines << "${CHECK_WARN} Step 3: type the sitter's address below and press Done (or the test button)."
+    } else if (state.sitterEmailApplied == to) {
+        lines << "${CHECK_OK} Address set on the device: ${htmlEscape(to)} " +
+                 "(${fmt(state.sitterEmailAppliedAt as Long)})"
+    } else {
+        lines << "${CHECK_WARN} ${htmlEscape(to)} is applied to the device when you press Done or the test button."
+    }
+    return "<small>" + lines.join("<br>") + "</small>"
+}
+
 // Checks for the temporary contact section (2.13.3). The app can't read a
 // device's settings (address, password, port), so for an email device the
 // real test is its lastStatus attribute: "Configured" after Save, "Sent"
 // after a good send, "Error sending email ..." after a failed one.
 private String tempContactCheckText() {
     List lines = []
-    tempNotifiers?.each { dev ->
+    tempDevices().each { dev ->
         lines << "${dev.displayName}: ${tempDeviceCheck(dev)}"
     }
     String start = tempDay(tempNotifyStart)
@@ -3003,9 +3138,9 @@ private String tempContactCheckText() {
         lines << "${CHECK_BAD} Until (${fmtDay(end)}) is before From (${fmtDay(start)}) -- never active"
     } else if (end && todayDay() > end) {
         lines << "${CHECK_WARN} Until (${fmtDay(end)}) has passed -- not active"
-    } else if (tempNotifiers && !end) {
+    } else if (tempDevices() && !end) {
         lines << "${CHECK_WARN} No Until date -- not active"
-    } else if (!tempNotifiers && (start || end)) {
+    } else if (!tempDevices() && (start || end)) {
         lines << "${CHECK_WARN} Dates set but no device picked"
     }
     return "<small>" + lines.join("<br>") + "</small>"
@@ -3052,7 +3187,7 @@ private String todayDay() {
 }
 
 private boolean tempContactActive() {
-    if (!tempNotifiers) return false
+    if (!tempDevices()) return false
     String end = tempDay(tempNotifyEnd)
     if (!end) return false
     String start = tempDay(tempNotifyStart)
@@ -3072,7 +3207,8 @@ private String fmtDay(String day) {
 private String tempContactStatus() {
     String start = tempDay(tempNotifyStart)
     String end = tempDay(tempNotifyEnd)
-    String names = tempNotifiers ? tempNotifiers*.displayName.join(", ") : "nobody"
+    List devs = tempDevices()
+    String names = devs ? devs*.displayName.join(", ") : "nobody"
     if (!end) return "${names} -- no Until date set, not active"
     String range = (start ? "${fmtDay(start)} – " : "now – ") + fmtDay(end)
     String today = todayDay()

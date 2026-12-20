@@ -4,6 +4,28 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.15.0
+App-managed sitter email device, option A (user, 2026-12-20: "Yes, lets do A").
+`sendEmail(message, subject)` has no recipient and apps can't change another
+device's preferences, but a parent app can call any method on its own child
+devices. Notifications -> Temporary contact: `tempUseSitterEmail` turns it on;
+button `btnCreateSitterEmail` -> `createSitterEmailDev()` adds child
+`lrcm-<appId>-sitter-email` "Litter Robot Sitter Email" on
+`("hubitat", "Email Notification driver")`. The user fills in its mail server
+settings once on the device (the app can't copy them from another device);
+`tempEmailTo` (comma-separated, format-checked) is written by
+`applySitterEmail()` with `updateSetting("smtpToEmails", ...)` + `updated()`,
+on Done and before a test message, only when the address changed (updated()
+resets lastStatus to "Configured"). Setup steps and state shown by
+`sitterEmailSetupText()`. `tempDevices()` = hand-picked `tempNotifiers` plus the
+sitter device; used for sending, checks, status and the lastStatus
+subscription. `removeChildren()` and the Devices child list now cover only the
+switch outputs (`outputChildren()`), so "Remove app-created devices" never
+deletes the sitter device and its mail settings. UNTESTED on the hub: whether
+the built-in Email Notification driver can be an app child and whether
+updateSetting() from the parent reaches its preferences -- failures show on the
+page (`state.sitterEmailError`).
+
 ## 2.14.1
 Temporary contact email wording on the Notifications page (new section
 "Temporary contact — email wording", shown when a picked device has
