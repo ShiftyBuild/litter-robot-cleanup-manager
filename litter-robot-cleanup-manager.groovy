@@ -32,6 +32,9 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.14.0 Notifications get their own page on the main menu (Configuration ->
+ *         Notifications): notification devices, the temporary contact and
+ *         battery alerts, moved out of Devices. Settings are kept as they are.
  *  2.13.3 Temporary contact check: each picked device shows OK / not tested /
  *         FAILED (from an email device's lastStatus) or disabled, plus date
  *         warnings (Until before From, passed, missing). A failed email to the
@@ -251,7 +254,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.13.3"
+@Field static final String APP_VERSION = "2.14.0"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -370,6 +373,7 @@ preferences {
     page(name: "devicePage")
     page(name: "timingPage")
     page(name: "optionsPage")
+    page(name: "notificationsPage")
     page(name: "lightPage")
     page(name: "restrictionPage")
     page(name: "historyPage")
@@ -403,6 +407,10 @@ def mainPage() {
                 title: "Behavior options",
                 description: optionsSummary(),
                 state: "complete"
+            href name: "hrefNotifications", page: "notificationsPage",
+                title: "Notifications",
+                description: notificationsSummary(),
+                state: (notifiers || tempNotifiers) ? "complete" : null
             href name: "hrefLight", page: "lightPage",
                 title: "Status light colors",
                 description: lightSummary(),
@@ -534,8 +542,27 @@ def devicePage() {
                           "at least Push.</small>"
             }
         }
+    }
+}
 
-        section("Optional — notifications") {
+private childStatusText() {
+    def existing = getChildDevices()
+    if (!existing) {
+        return "<i>Devices will be created when you press Done.</i>"
+    }
+    def rows = existing.collect { "<li>${it.displayName} — currently <b>${it.currentValue('switch')}</b></li>" }
+    return "<ul>${rows.join('')}</ul>" +
+           "<small>These are children of this app. Removing the app removes them too.</small>"
+}
+
+// ============================================================================
+//  Page: notifications
+// ============================================================================
+
+def notificationsPage() {
+    dynamicPage(name: "notificationsPage", title: "Notifications") {
+
+        section("Notification devices") {
             input "notifiers", "capability.notification",
                 title: "Notification devices", multiple: true, required: false
             input "notifySuccess", "bool",
@@ -545,7 +572,7 @@ def devicePage() {
                 defaultValue: true
         }
 
-        section("Optional — temporary contact (e.g. a pet sitter)") {
+        section("Temporary contact (e.g. a pet sitter)") {
             input "tempNotifiers", "capability.notification",
                 title: "Also send errors and faults to", multiple: true, required: false,
                 submitOnChange: true
@@ -569,7 +596,7 @@ def devicePage() {
             }
         }
 
-        section("Optional — battery monitoring") {
+        section("Battery alerts") {
             input "batteryMonitorEnabled", "bool",
                 title: "Notify when a drum contact sensor's battery drops low",
                 defaultValue: true
@@ -583,16 +610,6 @@ def devicePage() {
                       "below it a second time. Uses the notification devices above.</small>"
         }
     }
-}
-
-private childStatusText() {
-    def existing = getChildDevices()
-    if (!existing) {
-        return "<i>Devices will be created when you press Done.</i>"
-    }
-    def rows = existing.collect { "<li>${it.displayName} — currently <b>${it.currentValue('switch')}</b></li>" }
-    return "<ul>${rows.join('')}</ul>" +
-           "<small>These are children of this app. Removing the app removes them too.</small>"
 }
 
 // ============================================================================
@@ -909,12 +926,17 @@ private deviceSummary() {
         if (((statusLightAutoOffMinutes ?: 0) as int) > 0) lightBit += ", off ${statusLightAutoOffMinutes}m after clean"
         bits << lightBit
     }
-    if (notifiers) bits << "${notifiers.size()} notifier(s)"
-    if (tempNotifiers) bits << "temporary contact: ${tempContactStatus()}"
-    if (batteryMonitorEnabled != false) bits << "battery alert <${batteryThreshold ?: 50}%"
     if (resetButtonDevice) {
         bits << "reset button: ${resetButtonDevice.displayName} #${resetButtonNumber ?: 1} (${resetButtonAction ?: 'pushed'})"
     }
+    return bits.join(" · ")
+}
+
+private String notificationsSummary() {
+    def bits = []
+    bits << (notifiers ? notifiers*.displayName.join(", ") : "no notification devices")
+    if (tempNotifiers) bits << "temporary contact: ${tempContactStatus()}"
+    if (batteryMonitorEnabled != false) bits << "battery alert <${batteryThreshold ?: 50}%"
     return bits.join(" · ")
 }
 

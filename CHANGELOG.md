@@ -4,6 +4,16 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.14.0
+Notifications moved to their own page. User, 2026-12-20: "All the notification
+settings should be on their own separate main config menu." New
+`notificationsPage` (main page -> Configuration -> Notifications, summary from
+`notificationsSummary()`): sections "Notification devices" (`notifiers`,
+`notifySuccess`, `notifyForcedRelease`), "Temporary contact (e.g. a pet
+sitter)" and "Battery alerts" (`batteryMonitorEnabled`, `batteryThreshold`),
+all moved out of Devices. Setting names unchanged, so saved values carry over.
+The Devices summary no longer lists notifiers or the battery alert.
+
 ## 2.13.3
 Temporary contact check. User, 2026-12-20: "have a logic check when selecting
 the notification agent to check if its configured and ok". The app can't read
