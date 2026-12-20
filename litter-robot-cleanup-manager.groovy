@@ -32,6 +32,10 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.14.1 Temporary contact email wording is configurable (Notifications):
+ *         subject start, what-to-do text for faults, an extra note on every
+ *         email, with a live preview. The page also says where the email
+ *         address is set (on the email device) with a link to it.
  *  2.14.0 Notifications get their own page on the main menu (Configuration ->
  *         Notifications): notification devices, the temporary contact and
  *         battery alerts, moved out of Devices. Settings are kept as they are.
@@ -254,7 +258,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.14.0"
+@Field static final String APP_VERSION = "2.14.1"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -318,6 +322,15 @@ import groovy.transform.Field
 // if statusLightLevel is already configured higher than this, that higher
 // value wins instead of dimming things down.
 @Field static final Integer RESET_NOTIFY_LEVEL = 20
+
+// Default wording for the temporary contact's emails (editable on the
+// Notifications page, 2.14.1).
+@Field static final String DEFAULT_TEMP_SUBJECT_PREFIX = "Litter Robot"
+@Field static final String DEFAULT_TEMP_FAULT_ADVICE =
+    "The box will not be cleaned automatically until this is fixed. Check the light on the " +
+    "robot: if the waste drawer is full, empty it. Then press the Cycle button on the robot. " +
+    "Once the drum finishes a full turn the fault clears by itself and you will get a " +
+    "\"fault cleared\" email."
 
 // Marks for the temporary contact check (devices page).
 @Field static final String CHECK_OK = "<b style='color:#080'>&#10003;</b>"
@@ -593,6 +606,31 @@ def notificationsPage() {
                 input "btnTempTest", "button", title: "Send a test message to the temporary contact"
                 paragraph "<small>An email takes a few seconds to send: reopen this page to see " +
                           "the result above.</small>"
+            }
+            List emailDevs = (tempNotifiers ?: []).findAll { it.hasCommand("sendEmail") }
+            if (emailDevs) {
+                paragraph "<small><b>Where the email goes</b> is set on the email device itself, not " +
+                          "here: open " + emailDevs.collect {
+                              "<a href='/device/edit/${it.id}' target='_blank'>${it.displayName}</a>"
+                          }.join(", ") + " &rarr; Preferences &rarr; the To address(es) " +
+                          "(smtpToEmails), then Save Preferences.</small>"
+            }
+        }
+
+        if (tempNotifiers?.any { it.hasCommand("sendEmail") }) {
+            section("Temporary contact — email wording") {
+                input "tempSubjectPrefix", "text",
+                    title: "Subject starts with", defaultValue: DEFAULT_TEMP_SUBJECT_PREFIX,
+                    required: false, submitOnChange: true
+                input "tempFaultAdvice", "textarea",
+                    title: "What to do on a fault (fault and robot-not-responding emails)",
+                    defaultValue: DEFAULT_TEMP_FAULT_ADVICE, required: false, submitOnChange: true
+                input "tempEmailNote", "textarea",
+                    title: "Extra note at the end of every email (optional, e.g. how to reach you)",
+                    required: false, submitOnChange: true
+                paragraph "<small>Preview of a fault email:</small><pre style='white-space:pre-wrap;" +
+                          "font-size:12px;background:#f4f4f4;padding:8px'>" +
+                          htmlEscape(tempEmailPreview()) + "</pre>"
             }
         }
 
@@ -2392,10 +2430,7 @@ private fault(String reason) {
     faultDev()?.on()
     sendAlert("Litter Robot: FAULT -- ${reason}",
               "Litter Robot: FAULT -- needs attention",
-              "The box will not be cleaned automatically until this is fixed. Check the light on the " +
-              "robot: if the waste drawer is full, empty it. Then press the Cycle button on the robot. " +
-              "Once the drum finishes a full turn the fault clears by itself and you will get a " +
-              "\"fault cleared\" email.")
+              tempFaultAdviceText())
 
     // Clear timers and restore control, but leave the fault indicator set so the
     // status page and app label show that something needs attention.
@@ -2714,8 +2749,7 @@ private void checkPulseResponse(Long rotationAt) {
                 sendAlert("Litter Robot: the robot ignored the cat sensor pulse twice in a row -- " +
                           "check ${catSensorRemote.displayName} and its wiring to the robot.",
                           "Litter Robot: robot not responding",
-                          "Check the light on the robot: if the waste drawer is full, empty it, then press " +
-                          "the Cycle button on the robot.")
+                          tempFaultAdviceText())
             }
         }
     }
@@ -2897,6 +2931,7 @@ private void sendTempTest() {
 // driver) gets the email; any other device gets the short text as before.
 private void sendTemp(String subject, String msg, String advice, String boxState = null) {
     String body = buildTempEmailBody(msg, advice, boxState)
+    subject = tempSubject(subject)
     tempNotifiers.each { dev ->
         try {
             if (dev.hasCommand("sendEmail")) {
@@ -2910,6 +2945,29 @@ private void sendTemp(String subject, String msg, String advice, String boxState
     }
 }
 
+// Subjects are written "Litter Robot: ..."; swap in the configured start.
+private String tempSubject(String subject) {
+    String prefix = (tempSubjectPrefix ?: "").trim() ?: DEFAULT_TEMP_SUBJECT_PREFIX
+    String std = "Litter Robot: "
+    return subject.startsWith(std) ? "${prefix}: ${subject.substring(std.length())}" : subject
+}
+
+private String tempFaultAdviceText() {
+    String t = (tempFaultAdvice ?: "").trim()
+    return t ?: DEFAULT_TEMP_FAULT_ADVICE
+}
+
+private String tempEmailPreview() {
+    String msg = "Litter Robot: FAULT -- Robot did not begin a cycle and retries are disabled -- " +
+                 "check the robot's light (drawer full, cat sensor fault, pinch) and run a cycle on it"
+    return "Subject: " + tempSubject("Litter Robot: FAULT -- needs attention") + "\n\n" +
+           buildTempEmailBody(msg, tempFaultAdviceText(), "FAULT")
+}
+
+private String htmlEscape(String t) {
+    return (t ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
 private String buildTempEmailBody(String msg, String advice, String boxState) {
     String end = tempDay(tempNotifyEnd)
     List lines = [
@@ -2920,6 +2978,10 @@ private String buildTempEmailBody(String msg, String advice, String boxState) {
         "Time: ${fmt(now())}",
         "Litter box: ${boxState ?: (faultActive() ? 'FAULT' : phaseLabel(state.phase))}",
         "",
+    ]
+    String note = (tempEmailNote ?: "").trim()
+    if (note) lines += [note, ""]
+    lines += [
         "Sent by the Litter Robot Cleanup Manager on the Hubitat hub" +
             (end ? " -- you get these until ${fmtDay(end)}." : "."),
     ]

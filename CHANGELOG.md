@@ -4,6 +4,19 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.14.1
+Temporary contact email wording on the Notifications page (new section
+"Temporary contact — email wording", shown when a picked device has
+`sendEmail`). User, 2026-12-20, after asking where the address is set: "Or
+configure the message thats sent". Settings: `tempSubjectPrefix` (replaces
+"Litter Robot" at the start of every subject), `tempFaultAdvice` (the "What
+to do" text for the fault and robot-not-responding emails; default
+`DEFAULT_TEMP_FAULT_ADVICE`), `tempEmailNote` (optional, added before the
+footer of every email). Live preview of a fault email. The temporary contact
+section also explains that the recipient is set on the email device
+(smtpToEmails) with a link to it -- `sendEmail(message, subject)` has no
+recipient argument and apps can't change device preferences.
+
 ## 2.14.0
 Notifications moved to their own page. User, 2026-12-20: "All the notification
 settings should be on their own separate main config menu." New
