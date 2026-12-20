@@ -4,6 +4,18 @@ Full version history for `litter-robot-cleanup-manager.groovy`. The file itself
 only keeps its header's CHANGELOG section for the current version — this is
 the complete record.
 
+## 2.12.3
+Cat sensor check records a "no response" result each time the drum doesn't
+move within `countdownSec()` of a release (`rotateTimeout` ->
+`recordNoResponse()`): red mark on the Status page, own count
+(`pulseStats.none`), History line. 2026-12-20: drawer full, the robot ignored
+the 06:44 pulse and two retries, but the page still showed the 04:16 ✓ and "0
+missed" -- `checkPulseResponse()` only runs when the drum starts. Not counted
+toward the 2-misses notification (the fault already notifies, and the cause is
+usually the robot, not the cat sensor wiring). The no-rotation fault message
+now adds "check the robot's light (drawer full, cat sensor fault, pinch) and
+run a cycle on it".
+
 ## 2.12.2
 The fault light no longer blinks: on a fault the status light shows the fault
 color (red by default) steadily until the fault clears. User, 2026-12-20: "lets

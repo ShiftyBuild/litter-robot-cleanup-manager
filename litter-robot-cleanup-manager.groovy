@@ -32,6 +32,12 @@
  *  ---------------------------------------------------------------------------
  *  CHANGELOG (current version only -- full history in CHANGELOG.md)
  *  ---------------------------------------------------------------------------
+ *  2.12.3 Cat sensor check records "no response" when the drum never moves
+ *         after a release (each retry counts), with a red mark and its own
+ *         count on the Status page -- before, only a drum start was checked,
+ *         so 3 ignored pulses (2026-12-20, drawer full) left the old ✓ up.
+ *         The no-rotation fault notification now says to check the robot's
+ *         light (drawer full, cat sensor fault, pinch).
  *  2.12.2 The fault light no longer blinks: it shows the fault color steadily
  *         until the fault clears. The blink toggled the Zigbee bulb every
  *         second (~1,750 on/off cycles in an hour) and on 2026-12-20 08:38
@@ -228,7 +234,7 @@
 
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "2.12.2"
+@Field static final String APP_VERSION = "2.12.3"
 @Field static final Integer HISTORY_MAX = 25
 @Field static final Integer CYCLE_HISTORY_MAX = 10
 
@@ -1998,13 +2004,15 @@ def rotateTimeout() {
     state.attempts = (state.attempts ?: 0) + 1
     logWarn "Drum did not start moving within ${countdownSec()}s (attempt ${state.attempts})"
     addHistory("No rotation within ${countdownSec()}s (attempt ${state.attempts})")
+    recordNoResponse()
 
     if (retryEnabled == false) {
         fault("Robot did not begin a cycle and retries are disabled")
         return
     }
     if (state.attempts >= ((maxAttempts ?: 3) as int)) {
-        fault("Robot did not begin a cycle after ${state.attempts} release attempts")
+        fault("Robot did not begin a cycle after ${state.attempts} release attempts -- " +
+              "check the robot's light (drawer full, cat sensor fault, pinch) and run a cycle on it")
         return
     }
 
@@ -2624,14 +2632,35 @@ private void checkPulseResponse(Long rotationAt) {
     }
 }
 
+// The drum never moved after a release (rotateTimeout). checkPulseResponse()
+// only runs when the drum starts, so without this a robot that ignores every
+// pulse left the last ✓ on the Status page (2026-12-20: drawer full, 3 pulses
+// ignored, page still read "registered ... 0 missed"). Not counted toward the
+// 2-misses notification: the fault after the last attempt already notifies,
+// and the cause is usually the robot (drawer full, cat in the box), not the
+// cat sensor wiring that notification points at.
+private void recordNoResponse() {
+    List rel = (state.releaseTimes ?: []) as List
+    Long last = rel ? rel[-1] as Long : null
+    def stats = (state.pulseStats ?: [ok: 0, missed: 0, other: 0]) as Map
+    stats.none = ((stats.none ?: 0) as int) + 1
+    state.pulseStats = stats
+    state.pulseCheckResult = "none"
+    state.pulseCheckText = "robot did not respond to the pulse" +
+        (last ? " released at ${fmt(last)}" : "") +
+        " -- no rotation within ${fmtSecs(countdownSec())} (drawer full, cat in the box, or the pulse was not registered)"
+    state.pulseCheckAt = now()
+    addHistory("Cat sensor check: no response")
+}
+
 private String pulseResponseText() {
     if (!state.pulseCheckAt) return null
     def st = (state.pulseStats ?: [:]) as Map
     String mark = state.pulseCheckResult == "ok" ? "&#10003;" :
-                  state.pulseCheckResult == "missed" ? "<b style='color:#c00'>&#10007;</b>" : "<b>?</b>"
+                  state.pulseCheckResult in ["missed", "none"] ? "<b style='color:#c00'>&#10007;</b>" : "<b>?</b>"
     return "<b>Cat sensor check:</b> ${mark} ${state.pulseCheckText} (${fmt(state.pulseCheckAt as Long)})" +
            "<br>&nbsp;&nbsp;<small>${st.ok ?: 0} registered · ${st.missed ?: 0} missed · " +
-           "${st.other ?: 0} unclear</small>"
+           "${st.none ?: 0} no response · ${st.other ?: 0} unclear</small>"
 }
 
 // ============================================================================
